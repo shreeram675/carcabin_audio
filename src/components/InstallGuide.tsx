@@ -75,7 +75,7 @@ export function InstallGuide({ onDownloadZip, isDownloading, presetName }: Insta
             <div className="absolute inset-0 bg-gradient-to-t from-[#0E1012]/80 via-transparent to-transparent" />
             <div className="absolute bottom-4 left-5 right-5 flex items-center justify-between text-xs text-[#D6DCE3]">
               <span>Manifest V3 · All-Tabs Auto + Chrome Sync</span>
-              <span className="font-mono tabular-nums text-[#E59A38]">v1.4.0</span>
+              <span className="font-mono tabular-nums text-[#E59A38]">v1.5.0</span>
             </div>
           </div>
         </div>

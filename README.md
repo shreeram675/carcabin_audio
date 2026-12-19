@@ -12,9 +12,9 @@ CabinMic is a local, privacy-friendly Chrome extension (Manifest V3) that proces
 
 ### 1. Download the Extension Zip
 
-**[Click here to download CabinMic (`cabinmic-chrome-extension.zip`)](./cabinmic-chrome-extension.zip?raw=true)**
+**[Click here to download CabinMic (`cabinmic-chrome-extension.zip`)](./cabinmic-chrome-extension.zip)**
 
-*(If your browser opens the file preview instead, click the **Download raw file** button in the top-right corner of the page.)*
+*(On the page that opens, click **Download raw file** in the top-right corner. Refreshing will never re-trigger the download.)*
 
 ### 2. Unzip the File
 Extract `cabinmic-chrome-extension.zip` to a **permanent folder** on your computer (for example, `Documents/CabinMic`).
@@ -45,17 +45,16 @@ Your preset and slider settings sync automatically via Chrome storage.
 
 ## Features
 
-- **All-Tabs Automatic Mode (v1.4.0):** Works on every open and new tab automatically once installed — no need to enable tab by tab.
+- **All-Tabs Automatic Mode (v1.5.0):** Works on every open and new tab automatically once installed — no need to enable tab by tab.
 - **Chrome Account Sync:** Your ON/OFF state, Car Type, preset, and slider settings sync across your signed-in Chrome account via `chrome.storage.sync` and update all open tabs live.
 - **Signal-Gated Quiet Ambience:** Rain, thunder, wipers, waves, crickets, and road ambience smoothly fade to complete silence whenever media is paused, muted, or quiet.
 - **6 Tuned Car Types (Selectable Independently):** Pick your interior right alongside your vibe — **Full-Size SUV** (default, wide spacious glass cabin & deep smooth bass), **Luxury Sedan**, **Everyday Sedan**, **Sports Coupe**, **Bass Hatchback**, and **Classic Cruiser**.
 - **Balanced Symmetrical Stereo:** Equal left and right speaker balance and RMS-matched cabin reflections so audio never pulls to one ear.
-- **Car Cabin Acoustics Engine (Web Audio API):**
-  - Pressurized cabin bass resonance and gentle sub-sonic roll-off
-  - Smooth door-panel warmth and subtle cone saturation
-  - Gaussian-diffused glass early reflections with upholstery damping
-  - Choice of three pleasant microphone profiles: **Studio Field Mic**, **Smartphone**, and **Warm Memo**
-  - Subtle AGC breathing and transparent output limiting
+- **Studio-Grade Car Cabin Acoustics Engine (Web Audio API):**
+  - Dual-way car speaker crossover: lower door mid-woofers (with seat-foam scoop and subtle cone warmth) + time-aligned A-pillar windshield tweeters
+  - Delayed, head-shadowed symmetrical stereo crosstalk that places sound across the dashboard instead of inside your headphones
+  - Tight physically-modeled cabin IR (80–152 ms RT60) with multi-band upholstery absorption and `normalize = false` precision
+  - Exterior-to-cabin glass transmission filtering so rain, wipers, highway hum, and thunder sound physically outside your car windows
 - **8 Seamless Background Vibes** (100% synthesized in real time):
   - **Soft Rain** — muffled roof rain and stereo glass droplets
   - **Rain & Thunder** — heavy downpour with rolling stereo thunder

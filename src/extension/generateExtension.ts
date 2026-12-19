@@ -14,9 +14,9 @@ function buildManifestJson(): string {
     {
       manifest_version: 3,
       name: 'CabinMic — Car Audio & Vibe Studio',
-      version: '1.4.0',
+      version: '1.5.0',
       description:
-        'Automatically turns audio across all Chrome tabs into balanced stereo car speakers (SUV, Luxury Sedan, Sedan, Coupe, Hatchback, Classic) with rain, thunder, and night vibes that stay silent when paused.',
+        'Ultra-realistic dual-way car speaker DSP with head-shadowed stereo crosstalk, tight cabin IR, glass-filtered rain/thunder/highway vibes, and silent-when-paused gating across all Chrome tabs.',
       permissions: ['storage', 'tabCapture', 'offscreen', 'activeTab', 'scripting'],
       host_permissions: ['<all_urls>'],
       background: {
@@ -51,9 +51,10 @@ function buildManifestJson(): string {
 }
 
 function buildDspCoreJs(): string {
-  return `// CabinMic Shared Web Audio DSP Core (v1.4.0)
-// Used by both content.js (all tabs automatically) and offscreen.js (DRM/CORS tab capture fallback).
-// Balanced symmetrical stereo car cabin DSP + signal-gated ambience & thunder that stays silent when paused.
+  return `// CabinMic Shared Web Audio DSP Core (v1.5.0)
+// Dual-way door-woofer + delayed windshield-tweeter crossover, head-shadowed symmetrical
+// stereo crosstalk, physically-modeled tight cabin RT60 IR (normalize=false),
+// exterior-to-cabin glass-filtered ambience, and strict signal-gated silence when paused.
 
 (function () {
   if (globalThis.CabinMicDSP) return;
@@ -70,7 +71,7 @@ function buildDspCoreJs(): string {
   }
 
   function applyLoopCrossfade(buffer, fadeSec) {
-    const fadeLen = Math.min(Math.floor(buffer.sampleRate * fadeSec), Math.floor(buffer.length * 0.15));
+    const fadeLen = Math.min(Math.floor(buffer.sampleRate * fadeSec), Math.floor(buffer.length * 0.16));
     for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
       const data = buffer.getChannelData(ch);
       for (let i = 0; i < fadeLen; i++) {
@@ -84,10 +85,13 @@ function buildDspCoreJs(): string {
   function addRainWashAndDrops(left, right, sr, rand, washGain, dampCoeff, dropCount, dropAmpScale) {
     const length = left.length;
     const channels = [left, right];
+    const durationSec = length / sr;
     for (let ch = 0; ch < 2; ch++) {
       const data = channels[ch];
-      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, lp1 = 0, lp2 = 0;
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      let roofLp1 = 0, roofLp2 = 0, glassLp = 0, glassHp = 0;
       for (let i = 0; i < length; i++) {
+        const t = i / sr;
         const w = rand() * 2 - 1;
         b0 = 0.99886 * b0 + w * 0.0555179;
         b1 = 0.99332 * b1 + w * 0.0750759;
@@ -95,23 +99,34 @@ function buildDspCoreJs(): string {
         b3 = 0.86650 * b3 + w * 0.3104856;
         b4 = 0.55000 * b4 + w * 0.5329522;
         b5 = -0.7616 * b5 - w * 0.0168980;
-        const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.058;
+        const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.055;
         b6 = w * 0.115926;
-        lp1 += dampCoeff * (pink - lp1);
-        lp2 += 0.032 * (pink - lp2);
-        data[i] += (lp1 * 0.82 + lp2 * 0.52) * washGain;
+        const gust = 0.88 + 0.12 * Math.sin(2 * Math.PI * (t / durationSec) * 1 + ch * 0.55);
+        roofLp1 += dampCoeff * (pink - roofLp1);
+        roofLp2 += dampCoeff * 0.65 * (roofLp1 - roofLp2);
+        glassLp += 0.24 * (pink - glassLp);
+        glassHp += 0.035 * (glassLp - glassHp);
+        data[i] += (roofLp2 * 1.15 + (glassLp - glassHp) * 0.42) * washGain * gust;
       }
-      for (let d = 0; d < dropCount; d++) {
-        const start = Math.floor(rand() * (length - 1800));
-        const amp = (0.018 + rand() * 0.052) * dropAmpScale;
-        const freq = 520 + rand() * 1450;
-        const len = Math.floor(170 + rand() * 480);
-        const pan = ch === 0 ? 0.55 + rand() * 0.45 : 0.35 + rand() * 0.45;
-        for (let j = 0; j < len; j++) {
-          if (start + j >= length) break;
-          const env = Math.min(1, j / 26) * Math.exp(-j / (len * 0.25));
-          data[start + j] += Math.sin((2 * Math.PI * freq * j) / sr) * env * amp * pan;
-        }
+    }
+    for (let d = 0; d < dropCount; d++) {
+      const start = Math.floor(rand() * (length - Math.floor(sr * 0.06)));
+      const isRoof = rand() < 0.52;
+      const amp = (isRoof ? 0.03 + rand() * 0.07 : 0.022 + rand() * 0.055) * dropAmpScale;
+      const len = Math.floor((isRoof ? 0.014 + rand() * 0.026 : 0.004 + rand() * 0.011) * sr);
+      const pan = rand();
+      const gL = Math.cos(pan * Math.PI * 0.5), gR = Math.sin(pan * Math.PI * 0.5);
+      const cut = isRoof ? 0.05 + rand() * 0.07 : 0.26 + rand() * 0.34;
+      const hpCut = isRoof ? 0.012 : 0.09;
+      let lp = 0, hp = 0;
+      for (let j = 0; j < len; j++) {
+        const idx = start + j;
+        if (idx >= length) break;
+        lp += cut * ((rand() * 2 - 1) - lp);
+        hp += hpCut * (lp - hp);
+        const env = Math.min(1, j / Math.max(4, sr * 0.0005)) * Math.exp(-j / (len * 0.22));
+        const s = (lp - hp) * env * amp;
+        left[idx] += s * gL; right[idx] += s * gR;
       }
     }
   }
@@ -121,43 +136,54 @@ function buildDspCoreJs(): string {
     const len = Math.floor(durationSec * sr);
     const gainL = Math.cos((pan + 1) * Math.PI * 0.25);
     const gainR = Math.sin((pan + 1) * Math.PI * 0.25);
-    let lpL1 = 0, lpL2 = 0, lpR1 = 0, lpR2 = 0, rL = 0, rR = 0;
-    const e1 = 0.22 + rand() * 0.14;
-    const e2 = 0.48 + rand() * 0.18;
+    let lpL1 = 0, lpL2 = 0, lpR1 = 0, lpR2 = 0;
+    let cL = 0, cR = 0, chL = 0, chR = 0, rL = 0, rR = 0;
+    const e1 = 0.20 + rand() * 0.13, e2 = 0.44 + rand() * 0.16, e3 = 0.68 + rand() * 0.12;
     for (let j = 0; j < len; j++) {
       const idx = startIdx + j;
       if (idx >= left.length) break;
       const t = j / len;
-      const env = (Math.exp(-Math.pow((t - 0.085) / 0.055, 2)) * 0.95
-        + 0.65 * Math.exp(-Math.pow((t - e1) / 0.095, 2))
-        + 0.42 * Math.exp(-Math.pow((t - e2) / 0.16, 2))
-        + Math.exp(-t * 2.6) * (1 - Math.exp(-t * 36)) * 0.6)
-        * (0.72 + 0.28 * Math.sin(t * 26 + rand() * 0.15)) * amplitude;
-      const cut = Math.max(0.012, 0.095 * (1 - t * 0.85));
+      const crackEnv = Math.exp(-Math.pow((t - 0.045) / 0.028, 2)) * 0.55;
+      const rollEnv = (Math.exp(-Math.pow((t - 0.095) / 0.055, 2)) * 0.92
+        + 0.68 * Math.exp(-Math.pow((t - e1) / 0.09, 2))
+        + 0.48 * Math.exp(-Math.pow((t - e2) / 0.14, 2))
+        + 0.28 * Math.exp(-Math.pow((t - e3) / 0.16, 2))
+        + Math.exp(-t * 2.5) * (1 - Math.exp(-t * 32)) * 0.52)
+        * (0.74 + 0.26 * Math.sin(t * 22 + Math.sin(t * 9) * 1.4)) * amplitude;
+      const cut = Math.max(0.009, 0.088 * Math.pow(1 - t, 1.5) + 0.009);
       const nL = rand() * 2 - 1, nR = rand() * 2 - 1;
+      cL += 0.14 * (nL - cL); chL += 0.02 * (cL - chL);
+      cR += 0.14 * (nR - cR); chR += 0.02 * (cR - chR);
       lpL1 += cut * (nL - lpL1); lpL2 += cut * 0.85 * (lpL1 - lpL2);
       lpR1 += cut * (nR - lpR1); lpR2 += cut * 0.85 * (lpR1 - lpR2);
-      rL += 0.008 * (nL - rL); rR += 0.008 * (nR - rR);
-      left[idx] += (lpL2 * 0.95 + rL * 3.8) * env * gainL;
-      right[idx] += (lpR2 * 0.95 + rR * 3.8) * env * gainR;
+      rL += 0.0065 * (nL - rL); rR += 0.0065 * (nR - rR);
+      left[idx] += ((lpL2 * 1.05 + rL * 4.4) * rollEnv + (cL - chL) * crackEnv * amplitude) * gainL;
+      right[idx] += ((lpR2 * 1.05 + rR * 4.4) * rollEnv + (cR - chR) * crackEnv * amplitude) * gainR;
     }
   }
 
-  function addPassingCarWhoosh(left, right, sr, rand, startSec, durationSec, amp, dir) {
+  function addPassingCarWhoosh(left, right, sr, rand, startSec, durationSec, amp, dir, wetRoad) {
     const startIdx = Math.floor(startSec * sr);
     const len = Math.floor(durationSec * sr);
-    let lpL = 0, lpR = 0;
+    let lpL = 0, lpR = 0, szL = 0, szR = 0, shL = 0, shR = 0;
     for (let j = 0; j < len; j++) {
       const idx = startIdx + j;
       if (idx >= left.length) break;
       const t = j / len;
-      const s = Math.pow(Math.sin(t * Math.PI), 3);
-      const pan = dir === 1 ? t : 1 - t;
-      const cut = 0.03 + s * 0.14;
-      lpL += cut * ((rand() * 2 - 1) - lpL);
-      lpR += cut * ((rand() * 2 - 1) - lpR);
-      left[idx] += lpL * s * amp * Math.cos(pan * Math.PI * 0.5);
-      right[idx] += lpR * s * amp * Math.sin(pan * Math.PI * 0.5);
+      const env = Math.pow(Math.sin(t * Math.PI), 2.8);
+      const pan = dir === 1 ? 0.1 + t * 0.8 : 0.9 - t * 0.8;
+      const doppler = 1.18 - t * 0.42;
+      const cut = (0.025 + env * 0.11) * doppler;
+      const nL = rand() * 2 - 1, nR = rand() * 2 - 1;
+      lpL += cut * (nL - lpL); lpR += cut * (nR - lpR);
+      let wL = lpL * 1.25, wR = lpR * 1.25;
+      if (wetRoad) {
+        szL += 0.22 * doppler * (nL - szL); shL += 0.04 * (szL - shL);
+        szR += 0.22 * doppler * (nR - szR); shR += 0.04 * (szR - shR);
+        wL += (szL - shL) * 0.6; wR += (szR - shR) * 0.6;
+      }
+      left[idx] += wL * env * amp * Math.cos(pan * Math.PI * 0.5);
+      right[idx] += wR * env * amp * Math.sin(pan * Math.PI * 0.5);
     }
   }
 
@@ -169,15 +195,17 @@ function buildDspCoreJs(): string {
       const idx = startIdx + j;
       if (idx >= left.length) break;
       const t = j / len;
-      const glide = Math.pow(Math.sin(t * Math.PI), 0.8);
-      const thud = Math.exp(-Math.pow((t - 0.04) / 0.025, 2)) * 0.55;
-      lp += 0.055 * ((rand() * 2 - 1) - lp);
+      const bodyEnv = Math.sin(t * Math.PI);
+      const glide = Math.pow(bodyEnv, 0.72);
+      const thudStart = Math.exp(-Math.pow((t - 0.035) / 0.022, 2)) * 0.62;
+      const thudEnd = Math.exp(-Math.pow((t - 0.965) / 0.022, 2)) * 0.42;
+      lp += (0.042 + bodyEnv * 0.036) * ((rand() * 2 - 1) - lp);
       const band = lp - hpPrev;
-      hpPrev += 0.008 * (lp - hpPrev);
-      const swoosh = band * glide * 0.72 + Math.sin(2 * Math.PI * 64 * (j / sr)) * thud * 0.18;
-      const pan = forward ? 0.25 + t * 0.5 : 0.75 - t * 0.5;
-      left[idx] += swoosh * amp * (1 - pan * 0.45);
-      right[idx] += swoosh * amp * (0.55 + pan * 0.45);
+      hpPrev += 0.011 * (lp - hpPrev);
+      const swoosh = band * glide * 0.85 + Math.sin(2 * Math.PI * 58 * (j / sr)) * (thudStart + thudEnd) * 0.16;
+      const pan = forward ? 0.28 + t * 0.44 : 0.72 - t * 0.44;
+      left[idx] += swoosh * amp * Math.cos(pan * Math.PI * 0.5);
+      right[idx] += swoosh * amp * Math.sin(pan * Math.PI * 0.5);
     }
   }
 
@@ -186,17 +214,17 @@ function buildDspCoreJs(): string {
     const buffer = ctx.createBuffer(2, sr * 12, sr);
     const l = buffer.getChannelData(0), r = buffer.getChannelData(1);
     const rand = makeRng(77419);
-    addThunderClap(l, r, sr, rand, 0.9, 4.2, 0.52, -0.45);
-    addThunderClap(l, r, sr, rand, 5.1, 3.6, 0.36, 0.55);
-    addThunderClap(l, r, sr, rand, 8.2, 3.5, 0.46, 0.12);
-    applyLoopCrossfade(buffer, 0.5);
+    addThunderClap(l, r, sr, rand, 0.8, 4.4, 0.56, -0.42);
+    addThunderClap(l, r, sr, rand, 5.2, 3.8, 0.38, 0.52);
+    addThunderClap(l, r, sr, rand, 8.3, 3.4, 0.48, 0.08);
+    applyLoopCrossfade(buffer, 0.65);
     return buffer;
   }
 
   function createAmbienceBuffer(ctx, type) {
     if (type === 'none') return null;
     const sr = ctx.sampleRate;
-    const duration = type === 'rain' || type === 'parked' ? 6 : 10;
+    const duration = type === 'parked' ? 8 : 12;
     const length = sr * duration;
     const buffer = ctx.createBuffer(2, length, sr);
     const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
@@ -210,30 +238,31 @@ function buildDspCoreJs(): string {
     );
 
     if (type === 'rain') {
-      addRainWashAndDrops(left, right, sr, rand, 0.95, 0.12, 180, 1.0);
+      addRainWashAndDrops(left, right, sr, rand, 0.96, 0.085, 290, 1.0);
     } else if (type === 'thunderstorm') {
-      addRainWashAndDrops(left, right, sr, rand, 1.15, 0.16, 300, 1.2);
-      addThunderClap(left, right, sr, rand, 0.6, 3.8, 0.38, -0.5);
-      addThunderClap(left, right, sr, rand, 5.2, 4.1, 0.44, 0.42);
+      addRainWashAndDrops(left, right, sr, rand, 1.18, 0.115, 420, 1.25);
+      addThunderClap(left, right, sr, rand, 0.7, 4.0, 0.42, -0.48);
+      addThunderClap(left, right, sr, rand, 6.0, 4.4, 0.48, 0.38);
     } else if (type === 'wipers') {
-      addRainWashAndDrops(left, right, sr, rand, 0.92, 0.13, 190, 0.95);
-      addWiperSweep(left, right, sr, rand, 1.1, 0.62, 0.58, true);
-      addWiperSweep(left, right, sr, rand, 1.78, 0.62, 0.52, false);
-      addWiperSweep(left, right, sr, rand, 6.1, 0.62, 0.56, true);
-      addWiperSweep(left, right, sr, rand, 6.78, 0.62, 0.5, false);
+      addRainWashAndDrops(left, right, sr, rand, 0.92, 0.09, 280, 0.95);
+      addWiperSweep(left, right, sr, rand, 1.1, 0.62, 0.62, true);
+      addWiperSweep(left, right, sr, rand, 1.78, 0.62, 0.56, false);
+      addWiperSweep(left, right, sr, rand, 6.9, 0.62, 0.60, true);
+      addWiperSweep(left, right, sr, rand, 7.58, 0.62, 0.54, false);
     } else if (type === 'city-rain') {
-      addRainWashAndDrops(left, right, sr, rand, 0.8, 0.11, 140, 0.88);
+      addRainWashAndDrops(left, right, sr, rand, 0.82, 0.082, 220, 0.9);
       for (let ch = 0; ch < 2; ch++) {
         const d = ch === 0 ? left : right;
         let lp = 0;
-        for (let i = 0; i < length; i++) { lp += 0.018 * ((rand() * 2 - 1) - lp); d[i] += lp * 0.14; }
+        for (let i = 0; i < length; i++) { lp += 0.014 * ((rand() * 2 - 1) - lp); d[i] += lp * 0.18; }
       }
-      addPassingCarWhoosh(left, right, sr, rand, 1.4, 2.3, 0.36, 1);
-      addPassingCarWhoosh(left, right, sr, rand, 6.0, 2.6, 0.3, -1);
+      addPassingCarWhoosh(left, right, sr, rand, 1.4, 2.5, 0.42, 1, true);
+      addPassingCarWhoosh(left, right, sr, rand, 6.8, 2.8, 0.34, -1, true);
     } else if (type === 'highway') {
       for (let ch = 0; ch < 2; ch++) {
         const data = ch === 0 ? left : right;
-        let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, lp1 = 0, lp2 = 0, bp = 0;
+        let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+        let tireLp = 0, tireHp = 0, windLp = 0, windHp = 0;
         for (let i = 0; i < length; i++) {
           const t = i / sr, w = rand() * 2 - 1;
           b0 = 0.99886 * b0 + w * 0.0555179;
@@ -244,41 +273,57 @@ function buildDspCoreJs(): string {
           b5 = -0.7616 * b5 - w * 0.0168980;
           const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.055;
           b6 = w * 0.115926;
-          lp1 += 0.05 * (pink - lp1); bp += 0.008 * (lp1 - bp); lp2 += 0.22 * (pink - lp2);
-          data[i] += (lp1 - bp) * 1.9 * (0.88 + 0.12 * Math.sin(2 * Math.PI * 0.2 * t + ch * 0.8)) + lp2 * 0.16;
+          const mod = 0.88 + 0.12 * Math.sin(2 * Math.PI * (t / duration) * 2 + ch * 0.65);
+          tireLp += 0.042 * (pink - tireLp); tireHp += 0.006 * (tireLp - tireHp);
+          windLp += 0.16 * (pink - windLp); windHp += 0.045 * (windLp - windHp);
+          data[i] += (tireLp - tireHp) * 2.15 * mod + (windLp - windHp) * 0.34;
         }
       }
-      addPassingCarWhoosh(left, right, sr, rand, 3.2, 1.9, 0.24, -1);
-      addPassingCarWhoosh(left, right, sr, rand, 7.6, 1.7, 0.2, 1);
+      for (let jSec = 2.4; jSec < duration - 1.0; jSec += 3.1) {
+        const start = Math.floor(jSec * sr);
+        for (let k = 0; k < Math.floor(sr * 0.055); k++) {
+          const idx = start + k;
+          if (idx >= length) break;
+          const env = Math.sin((k / (sr * 0.055)) * Math.PI);
+          const thump = Math.sin(2 * Math.PI * 68 * (k / sr)) * env * env * 0.022;
+          left[idx] += thump; right[idx] += thump;
+        }
+      }
+      addPassingCarWhoosh(left, right, sr, rand, 3.4, 2.0, 0.25, -1, false);
+      addPassingCarWhoosh(left, right, sr, rand, 8.6, 1.9, 0.22, 1, false);
     } else if (type === 'coastal') {
       for (let ch = 0; ch < 2; ch++) {
         const data = ch === 0 ? left : right;
-        let lp1 = 0, lp2 = 0;
+        let surfLp = 0, foamLp = 0, foamHp = 0;
         for (let i = 0; i < length; i++) {
           const t = i / sr, w = rand() * 2 - 1;
-          const wave1 = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * (t / duration) * 2 - 0.8 + ch * 0.35), 2.4);
-          const wave2 = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * (t / duration) * 1 + 1.2 - ch * 0.25), 1.8);
-          lp1 += (0.025 + wave1 * 0.07) * (w - lp1); lp2 += 0.09 * (w - lp2);
-          data[i] += lp1 * (0.26 + wave1 * 0.62 + wave2 * 0.34) * 0.42 + lp2 * 0.032;
+          const wave1 = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * (t / duration) * 2 - 0.8 + ch * 0.3), 2.5);
+          const wave2 = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * (t / duration) * 1 + 1.1 - ch * 0.25), 1.9);
+          const foam = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * (t / duration) * 2 - 1.15 + ch * 0.2), 3.4);
+          surfLp += (0.018 + wave1 * 0.048) * (w - surfLp);
+          foamLp += 0.14 * (w - foamLp); foamHp += 0.03 * (foamLp - foamHp);
+          data[i] += surfLp * (0.24 + wave1 * 0.62 + wave2 * 0.32) * 0.44 + (foamLp - foamHp) * (0.05 + foam * 0.14);
         }
       }
     } else if (type === 'summer-night') {
       for (let ch = 0; ch < 2; ch++) {
         const data = ch === 0 ? left : right;
         let lp = 0;
-        for (let i = 0; i < length; i++) { lp += 0.03 * ((rand() * 2 - 1) - lp); data[i] += lp * 0.085; }
+        for (let i = 0; i < length; i++) { lp += 0.025 * ((rand() * 2 - 1) - lp); data[i] += lp * 0.095; }
       }
       const voices = [
-        { freq: 3820, rate: 2.2, phase: 0.1, pan: 0.25, amp: 0.011 },
-        { freq: 4180, rate: 1.9, phase: 1.7, pan: 0.78, amp: 0.009 },
-        { freq: 3640, rate: 2.6, phase: 3.3, pan: 0.55, amp: 0.007 },
+        { freq: 3780, rate: 2.15, phase: 0.2, pan: 0.24, amp: 0.0085 },
+        { freq: 4120, rate: 1.85, phase: 1.6, pan: 0.78, amp: 0.0072 },
+        { freq: 3560, rate: 2.45, phase: 3.1, pan: 0.52, amp: 0.0058 },
       ];
       for (const v of voices) {
         for (let i = 0; i < length; i++) {
           const t = i / sr;
-          const c = Math.sin(2 * Math.PI * v.rate * t + v.phase);
-          const gate = c > 0.25 ? Math.pow((c - 0.25) / 0.75, 1.5) : 0;
-          const s = Math.sin(2 * Math.PI * v.freq * t) * gate * (0.5 + 0.5 * Math.sin(2 * Math.PI * 28 * t)) * v.amp;
+          const cycle = Math.sin(2 * Math.PI * v.rate * t + v.phase);
+          const gate = cycle > 0.32 ? Math.pow((cycle - 0.32) / 0.68, 1.8) : 0;
+          const pulse = 0.5 + 0.5 * Math.sin(2 * Math.PI * 26 * t);
+          const tone = Math.sin(2 * Math.PI * v.freq * t) * 0.78 + Math.sin(2 * Math.PI * (v.freq * 1.012) * t + 0.7) * 0.22;
+          const s = tone * gate * pulse * v.amp;
           left[i] += s * Math.cos(v.pan * Math.PI * 0.5);
           right[i] += s * Math.sin(v.pan * Math.PI * 0.5);
         }
@@ -289,39 +334,39 @@ function buildDspCoreJs(): string {
         let lp1 = 0, lp2 = 0;
         for (let i = 0; i < length; i++) {
           const t = i / sr, w = rand() * 2 - 1;
-          lp1 += 0.02 * (w - lp1); lp2 += 0.065 * (w - lp2);
-          data[i] += (lp1 * 0.34 + (lp2 - lp1) * 0.1) * (0.9 + 0.1 * Math.sin(2 * Math.PI * 0.17 * t + ch * 1.1));
+          lp1 += 0.018 * (w - lp1); lp2 += 0.055 * (w - lp2);
+          data[i] += (lp1 * 0.32 + (lp2 - lp1) * 0.09) * (0.9 + 0.1 * Math.sin(2 * Math.PI * (t / duration) * 2 + ch * 1.1));
         }
       }
     }
 
-    applyLoopCrossfade(buffer, type === 'parked' || type === 'rain' ? 0.35 : 0.55);
+    applyLoopCrossfade(buffer, type === 'parked' ? 0.45 : 0.7);
     return buffer;
   }
 
   function ambienceGainFor(type, level) {
     const n = Math.max(0, Math.min(1, level / 100));
-    if (type === 'thunderstorm') return n * n * 0.24 + n * 0.07;
-    if (type === 'rain' || type === 'wipers') return n * n * 0.21 + n * 0.06;
-    if (type === 'city-rain' || type === 'coastal') return n * n * 0.22 + n * 0.065;
-    if (type === 'highway') return n * n * 0.16 + n * 0.05;
-    if (type === 'summer-night') return n * n * 0.2 + n * 0.06;
-    return n * n * 0.1 + n * 0.03;
+    if (type === 'thunderstorm') return n * n * 0.28 + n * 0.08;
+    if (type === 'rain' || type === 'wipers') return n * n * 0.25 + n * 0.07;
+    if (type === 'city-rain' || type === 'coastal') return n * n * 0.25 + n * 0.072;
+    if (type === 'highway') return n * n * 0.19 + n * 0.055;
+    if (type === 'summer-night') return n * n * 0.22 + n * 0.06;
+    return n * n * 0.11 + n * 0.032;
   }
 
   function thunderGainFor(level) {
     const n = Math.max(0, Math.min(1, level / 100));
-    return n * n * 0.42 + n * 0.1;
+    return n * n * 0.46 + n * 0.11;
   }
 
   function makeSpeakerCurve(driveNorm) {
     const samples = 2048;
     const curve = new Float32Array(samples);
-    const k = 1.0 + driveNorm * 1.85;
+    const k = 1.0 + driveNorm * 1.65;
     const norm = Math.tanh(k);
     for (let i = 0; i < samples; i++) {
       const x = (i * 2) / samples - 1;
-      curve[i] = Math.tanh((x >= 0 ? x : x * (1 - driveNorm * 0.045)) * k) / norm;
+      curve[i] = Math.tanh((x >= 0 ? x : x * (1 - driveNorm * 0.055)) * k) / norm;
     }
     return curve;
   }
@@ -329,7 +374,7 @@ function buildDspCoreJs(): string {
   function makeRattleCurve(amount) {
     const samples = 1024;
     const curve = new Float32Array(samples);
-    const k = 1.2 + amount * 5.2;
+    const k = 1.15 + amount * 4.2;
     const norm = Math.tanh(k);
     for (let i = 0; i < samples; i++) {
       curve[i] = Math.tanh(((i * 2) / samples - 1) * k) / norm;
@@ -339,7 +384,7 @@ function buildDspCoreJs(): string {
 
   function createCarImpulseResponse(ctx, cabinSize) {
     const sizeNorm = Math.max(0, Math.min(1, cabinSize / 100));
-    const duration = Math.min(0.38, 0.115 + sizeNorm * 0.18);
+    const duration = 0.08 + sizeNorm * 0.072;
     const sr = ctx.sampleRate;
     const length = Math.max(512, Math.floor(sr * duration));
     const impulse = ctx.createBuffer(2, length, sr);
@@ -347,39 +392,44 @@ function buildDspCoreJs(): string {
     const left = impulse.getChannelData(0), right = impulse.getChannelData(1);
 
     const reflections = [
-      [2.8, 0.48, 0.45], [4.4, 0.46, 0.55], [6.7, 0.39, 0.65], [9.2, 0.36, 0.72],
-      [12.4, 0.26, 0.85], [16.1, 0.24, 0.95], [21.4, 0.18, 1.15], [27.8, 0.14, 1.35],
-      [35.2, 0.11, 1.5], [44.0, 0.08, 1.75],
+      [1.8, 0.56, 0.34, 0.08], [2.9, 0.62, 0.42, -0.11], [4.2, 0.52, 0.48, 0.14],
+      [5.8, 0.46, 0.55, -0.13], [7.9, 0.38, 0.64, 0.16], [10.8, 0.31, 0.78, -0.18],
+      [14.6, 0.25, 0.92, 0.19], [19.5, 0.19, 1.15, -0.17], [25.8, 0.14, 1.42, 0.15],
+      [33.4, 0.09, 1.65, -0.12],
     ];
-    const scale = 0.78 + sizeNorm * 0.58;
-    for (const [ms, amp, spreadMs] of reflections) {
-      const center = (ms * scale * sr) / 1000;
-      const sigma = Math.max(4, (spreadMs * sr) / 1000);
+    const scale = 0.72 + sizeNorm * 0.62;
+    for (const [ms, amp, spreadMs, skewMs] of reflections) {
+      const baseCenter = (ms * scale * sr) / 1000;
+      const skewSamples = (skewMs * sr) / 1000;
+      const centerL = baseCenter + skewSamples, centerR = baseCenter - skewSamples;
+      const sigma = Math.max(3.5, (spreadMs * sr) / 1000);
       const radius = Math.ceil(sigma * 2.5);
-      const signR = rand() > 0.45 ? 1 : -1;
+      const signR = rand() > 0.42 ? 1 : -1;
       for (let offset = -radius; offset <= radius; offset++) {
-        const idx = Math.floor(center + offset);
-        if (idx >= 0 && idx < length) {
-          const g = Math.exp(-(offset * offset) / (2 * sigma * sigma));
-          left[idx] += amp * g * (0.65 + 0.35 * (rand() * 2 - 1)) * 0.18;
-          right[idx] += amp * g * (0.65 + 0.35 * (rand() * 2 - 1)) * 0.18 * signR;
-        }
+        const g = Math.exp(-(offset * offset) / (2 * sigma * sigma));
+        const idxL = Math.floor(centerL + offset), idxR = Math.floor(centerR + offset);
+        if (idxL >= 0 && idxL < length) left[idxL] += amp * g * (0.72 + 0.28 * (rand() * 2 - 1)) * 0.22;
+        if (idxR >= 0 && idxR < length) right[idxR] += amp * g * (0.72 + 0.28 * (rand() * 2 - 1)) * 0.22 * signR;
       }
     }
-    const preDelay = Math.floor(sr * 0.004);
-    let lpL1 = 0, lpR1 = 0, lpL2 = 0, lpR2 = 0;
+    const preDelay = Math.floor(sr * 0.0028);
+    let lowL = 0, lowR = 0, midL = 0, midR = 0, hiL = 0, hiR = 0;
     for (let i = preDelay; i < length; i++) {
       const t = (i - preDelay) / (length - preDelay);
-      const env = Math.pow(1 - t, 2.2) * Math.exp(-t * 4.2);
-      const c = Math.max(0.055, 0.36 * (1 - t * 0.78));
-      lpL1 += c * ((rand() * 2 - 1) - lpL1); lpL2 += c * 0.75 * (lpL1 - lpL2);
-      lpR1 += c * ((rand() * 2 - 1) - lpR1); lpR2 += c * 0.75 * (lpR1 - lpR2);
-      left[i] += lpL2 * env * 0.28; right[i] += lpR2 * env * 0.28;
+      const envLow = Math.pow(1 - t, 1.9) * Math.exp(-t * 3.1);
+      const envMid = Math.pow(1 - t, 2.5) * Math.exp(-t * 5.4);
+      const envHi = Math.pow(1 - t, 3.2) * Math.exp(-t * 9.5);
+      const nL = rand() * 2 - 1, nR = rand() * 2 - 1;
+      lowL += 0.055 * (nL - lowL); lowR += 0.055 * (nR - lowR);
+      midL += 0.19 * (nL - midL); midR += 0.19 * (nR - midR);
+      hiL += 0.42 * (nL - hiL); hiR += 0.42 * (nR - hiR);
+      left[i] += lowL * envLow * 0.44 + (midL - lowL) * envMid * 0.24 + (hiL - midL) * envHi * 0.09;
+      right[i] += lowR * envLow * 0.44 + (midR - lowR) * envMid * 0.24 + (hiR - midR) * envHi * 0.09;
     }
     const normCh = (d) => {
       let mean = 0; for (let i = 0; i < d.length; i++) mean += d[i]; mean /= d.length;
       let e = 0; for (let i = 0; i < d.length; i++) { d[i] -= mean; e += d[i] * d[i]; }
-      const g = e > 0 ? Math.min(2.6, 0.088 / Math.sqrt(e / d.length)) : 1;
+      const g = e > 0 ? Math.min(2.4, 0.078 / Math.sqrt(e / d.length)) : 1;
       for (let i = 0; i < d.length; i++) d[i] *= g;
     };
     normCh(left); normCh(right);
@@ -390,32 +440,42 @@ function buildDspCoreJs(): string {
     const input = ctx.createGain();
     const output = ctx.createGain();
 
-    // Fast raw-input analyser used to strictly silence ambience/thunder when audio is paused or quiet
     const signalAnalyser = ctx.createAnalyser();
     signalAnalyser.fftSize = 256;
     signalAnalyser.smoothingTimeConstant = 0.2;
     const signalScratch = new Float32Array(signalAnalyser.fftSize);
 
     const dryGain = ctx.createGain(), wetGain = ctx.createGain(), wetTrim = ctx.createGain();
-    wetTrim.gain.value = 0.6;
+    wetTrim.gain.value = 0.58;
 
     const subHPF = ctx.createBiquadFilter(); subHPF.type = 'highpass'; subHPF.Q.value = 0.71;
     const bassShelf = ctx.createBiquadFilter(); bassShelf.type = 'lowshelf';
-    const bassPeak = ctx.createBiquadFilter(); bassPeak.type = 'peaking'; bassPeak.Q.value = 1.15;
-    const doorWarmth = ctx.createBiquadFilter(); doorWarmth.type = 'peaking'; doorWarmth.frequency.value = 215; doorWarmth.Q.value = 1.1;
-    const crossoverDip = ctx.createBiquadFilter(); crossoverDip.type = 'peaking'; crossoverDip.frequency.value = 460; crossoverDip.Q.value = 0.9;
-    const dashRes = ctx.createBiquadFilter(); dashRes.type = 'peaking'; dashRes.frequency.value = 1480; dashRes.Q.value = 1.05;
+    const bassPeak = ctx.createBiquadFilter(); bassPeak.type = 'peaking'; bassPeak.Q.value = 1.05;
 
+    const wooferLPF = ctx.createBiquadFilter(); wooferLPF.type = 'lowpass'; wooferLPF.frequency.value = 2550; wooferLPF.Q.value = 0.62;
+    const doorWarmth = ctx.createBiquadFilter(); doorWarmth.type = 'peaking'; doorWarmth.frequency.value = 185; doorWarmth.Q.value = 1.15;
+    const seatAbsorption = ctx.createBiquadFilter(); seatAbsorption.type = 'peaking'; seatAbsorption.frequency.value = 390; seatAbsorption.Q.value = 0.85;
     const speakerShaper = ctx.createWaveShaper(); speakerShaper.oversample = '4x';
-    const rattleFilter = ctx.createBiquadFilter(); rattleFilter.type = 'bandpass'; rattleFilter.frequency.value = 115; rattleFilter.Q.value = 1.4;
+    const rattleFilter = ctx.createBiquadFilter(); rattleFilter.type = 'bandpass'; rattleFilter.frequency.value = 108; rattleFilter.Q.value = 1.6;
     const rattleShaper = ctx.createWaveShaper(); rattleShaper.oversample = '2x';
-    const rattleGain = ctx.createGain(), speakerSum = ctx.createGain();
+    const rattleGain = ctx.createGain();
+
+    const tweeterHPF = ctx.createBiquadFilter(); tweeterHPF.type = 'highpass'; tweeterHPF.frequency.value = 2650; tweeterHPF.Q.value = 0.62;
+    const tweeterDelay = ctx.createDelay(0.02); tweeterDelay.delayTime.value = 0.00125;
+    const dashPresence = ctx.createBiquadFilter(); dashPresence.type = 'peaking'; dashPresence.frequency.value = 3400; dashPresence.Q.value = 0.9;
+    const tweeterGain = ctx.createGain(); tweeterGain.gain.value = 0.84;
+
+    const speakerSum = ctx.createGain();
     const speakerLPF = ctx.createBiquadFilter(); speakerLPF.type = 'lowpass'; speakerLPF.Q.value = 0.68;
 
     const splitter = ctx.createChannelSplitter(2), merger = ctx.createChannelMerger(2);
     const gDL = ctx.createGain(), gDR = ctx.createGain(), gCLR = ctx.createGain(), gCRL = ctx.createGain();
+    const crossDelayLR = ctx.createDelay(0.01), crossDelayRL = ctx.createDelay(0.01);
+    const headShadowLR = ctx.createBiquadFilter(); headShadowLR.type = 'lowpass'; headShadowLR.frequency.value = 3100; headShadowLR.Q.value = 0.65;
+    const headShadowRL = ctx.createBiquadFilter(); headShadowRL.type = 'lowpass'; headShadowRL.frequency.value = 3100; headShadowRL.Q.value = 0.65;
 
     const convolver = ctx.createConvolver();
+    convolver.normalize = false;
     const irTone = ctx.createBiquadFilter(); irTone.type = 'lowpass'; irTone.Q.value = 0.65;
     const irDirect = ctx.createGain(), irSend = ctx.createGain(), irReturn = ctx.createGain(), cabinBus = ctx.createGain();
 
@@ -426,29 +486,40 @@ function buildDspCoreJs(): string {
 
     const wSplit = ctx.createChannelSplitter(2), wMerge = ctx.createChannelMerger(2);
     const msLL = ctx.createGain(), msLR = ctx.createGain(), msRL = ctx.createGain(), msRR = ctx.createGain();
-    const micComp = ctx.createDynamicsCompressor(); micComp.knee.value = 16;
+    const micComp = ctx.createDynamicsCompressor(); micComp.knee.value = 18;
     const micMakeup = ctx.createGain();
 
     const ambienceGain = ctx.createGain(); ambienceGain.gain.value = 0;
     const thunderGain = ctx.createGain(); thunderGain.gain.value = 0;
     const vibeGateGain = ctx.createGain(); vibeGateGain.gain.value = 0;
 
+    const ambGlassFilter = ctx.createBiquadFilter(); ambGlassFilter.type = 'lowpass'; ambGlassFilter.Q.value = 0.65;
+    const ambDirectGain = ctx.createGain(); ambDirectGain.gain.value = 0.84;
+    const ambSlapDelay = ctx.createDelay(0.05); ambSlapDelay.delayTime.value = 0.0085;
+    const ambSlapFilter = ctx.createBiquadFilter(); ambSlapFilter.type = 'lowpass'; ambSlapFilter.frequency.value = 1900;
+    const ambSlapGain = ctx.createGain(); ambSlapGain.gain.value = 0.22;
+    const thunderGlassFilter = ctx.createBiquadFilter(); thunderGlassFilter.type = 'lowpass'; thunderGlassFilter.frequency.value = 620; thunderGlassFilter.Q.value = 0.62;
+
     const master = ctx.createGain();
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -1.0; limiter.knee.value = 6; limiter.ratio.value = 10; limiter.attack.value = 0.005; limiter.release.value = 0.14;
+    limiter.threshold.value = -1.2; limiter.knee.value = 6; limiter.ratio.value = 12; limiter.attack.value = 0.004; limiter.release.value = 0.14;
 
     input.connect(signalAnalyser);
     input.connect(dryGain); dryGain.connect(master);
     input.connect(wetTrim); wetTrim.connect(subHPF);
-    subHPF.connect(bassShelf); bassShelf.connect(bassPeak); bassPeak.connect(doorWarmth);
-    doorWarmth.connect(crossoverDip); crossoverDip.connect(dashRes);
-    dashRes.connect(speakerShaper); speakerShaper.connect(speakerSum);
-    bassPeak.connect(rattleFilter); rattleFilter.connect(rattleShaper); rattleShaper.connect(rattleGain); rattleGain.connect(speakerSum);
-    speakerSum.connect(speakerLPF);
+    subHPF.connect(bassShelf); bassShelf.connect(bassPeak);
 
+    bassPeak.connect(wooferLPF); wooferLPF.connect(doorWarmth); doorWarmth.connect(seatAbsorption);
+    seatAbsorption.connect(speakerShaper); speakerShaper.connect(speakerSum);
+    bassPeak.connect(rattleFilter); rattleFilter.connect(rattleShaper); rattleShaper.connect(rattleGain); rattleGain.connect(speakerSum);
+
+    bassPeak.connect(tweeterHPF); tweeterHPF.connect(tweeterDelay); tweeterDelay.connect(dashPresence);
+    dashPresence.connect(tweeterGain); tweeterGain.connect(speakerSum);
+
+    speakerSum.connect(speakerLPF);
     speakerLPF.connect(splitter);
-    splitter.connect(gDL, 0); splitter.connect(gCLR, 0);
-    splitter.connect(gCRL, 1); splitter.connect(gDR, 1);
+    splitter.connect(gDL, 0); splitter.connect(crossDelayLR, 0); crossDelayLR.connect(headShadowLR); headShadowLR.connect(gCLR);
+    splitter.connect(crossDelayRL, 1); crossDelayRL.connect(headShadowRL); headShadowRL.connect(gCRL); splitter.connect(gDR, 1);
     gDL.connect(merger, 0, 0); gCRL.connect(merger, 0, 0);
     gCLR.connect(merger, 0, 1); gDR.connect(merger, 0, 1);
 
@@ -462,8 +533,11 @@ function buildDspCoreJs(): string {
     wMerge.connect(micComp); micComp.connect(micMakeup); micMakeup.connect(wetGain);
     wetGain.connect(master);
 
-    ambienceGain.connect(vibeGateGain);
-    thunderGain.connect(vibeGateGain);
+    ambienceGain.connect(ambGlassFilter);
+    ambGlassFilter.connect(ambDirectGain); ambDirectGain.connect(vibeGateGain);
+    ambGlassFilter.connect(ambSlapDelay); ambSlapDelay.connect(ambSlapFilter); ambSlapFilter.connect(ambSlapGain); ambSlapGain.connect(vibeGateGain);
+
+    thunderGain.connect(thunderGlassFilter); thunderGlassFilter.connect(vibeGateGain);
     vibeGateGain.connect(master);
     master.connect(limiter); limiter.connect(output);
 
@@ -557,18 +631,20 @@ function buildDspCoreJs(): string {
       params = { ...params, ...(p || {}) };
       const now = ctx.currentTime;
       const mic = MIC_PROFILES[params.micCharacter] || MIC_PROFILES.phone;
+      const sizeNorm = Math.max(0, Math.min(1, params.cabinSize / 100));
 
-      subHPF.frequency.setTargetAtTime(29 + (1 - params.cabinSize / 100) * 18, now, 0.03);
-      const effBass = Math.min(10.5, params.bassBoost * 0.78);
-      bassShelf.frequency.setTargetAtTime(params.bassFreq * 1.45, now, 0.03);
-      bassShelf.gain.setTargetAtTime(effBass * 0.44, now, 0.03);
+      subHPF.frequency.setTargetAtTime(26 + (1 - sizeNorm) * 16, now, 0.03);
+      const effBass = Math.min(10.0, params.bassBoost * 0.76);
+      bassShelf.frequency.setTargetAtTime(params.bassFreq * 1.65, now, 0.03);
+      bassShelf.gain.setTargetAtTime(effBass * 0.48, now, 0.03);
       bassPeak.frequency.setTargetAtTime(params.bassFreq, now, 0.03);
-      bassPeak.gain.setTargetAtTime(effBass * 0.56, now, 0.03);
+      bassPeak.gain.setTargetAtTime(effBass * 0.52, now, 0.03);
 
       const box = params.cabinBoxiness / 100;
-      doorWarmth.gain.setTargetAtTime(box * 3.1, now, 0.03);
-      crossoverDip.gain.setTargetAtTime(-0.6 - box * 2.1, now, 0.03);
-      dashRes.gain.setTargetAtTime(box * 2.2, now, 0.03);
+      doorWarmth.gain.setTargetAtTime(box * 2.8, now, 0.03);
+      seatAbsorption.gain.setTargetAtTime(-1.1 - box * 2.2, now, 0.03);
+      dashPresence.gain.setTargetAtTime(box * 1.4 - 0.6, now, 0.03);
+      tweeterDelay.delayTime.setTargetAtTime(0.00095 + sizeNorm * 0.0007, now, 0.03);
 
       const drive = params.speakerDrive / 100;
       if (Math.abs(drive - lastDrive) > 0.005) {
@@ -576,25 +652,35 @@ function buildDspCoreJs(): string {
         rattleShaper.curve = makeRattleCurve(drive);
         lastDrive = drive;
       }
-      rattleGain.gain.setTargetAtTime(drive * drive * 0.065, now, 0.03);
-      speakerLPF.frequency.setTargetAtTime(Math.max(4200, params.speakerCutoff), now, 0.03);
+      rattleGain.gain.setTargetAtTime(drive * drive * 0.045, now, 0.03);
+      speakerLPF.frequency.setTargetAtTime(Math.max(5800, params.speakerCutoff), now, 0.03);
 
-      const cross = (params.cabinBleed / 100) * 0.25;
-      const direct = 1 - cross * 0.45;
+      const cross = (params.cabinBleed / 100) * 0.36;
+      const direct = 1 - cross * 0.35;
+      const crossMs = (0.38 + sizeNorm * 0.24) / 1000;
       gDL.gain.setTargetAtTime(direct, now, 0.03);
       gDR.gain.setTargetAtTime(direct, now, 0.03);
       gCLR.gain.setTargetAtTime(cross, now, 0.03);
       gCRL.gain.setTargetAtTime(cross, now, 0.03);
+      crossDelayLR.delayTime.setTargetAtTime(crossMs, now, 0.03);
+      crossDelayRL.delayTime.setTargetAtTime(crossMs, now, 0.03);
 
       if (Math.abs(params.cabinSize - lastSize) > 2) {
         convolver.buffer = createCarImpulseResponse(ctx, params.cabinSize);
         lastSize = params.cabinSize;
       }
-      const sizeNorm = params.cabinSize / 100;
-      irTone.frequency.setTargetAtTime(4800 + sizeNorm * 3400, now, 0.03);
-      irDirect.gain.setTargetAtTime(0.89 - sizeNorm * 0.13, now, 0.03);
-      irSend.gain.setTargetAtTime(0.30 + sizeNorm * 0.36, now, 0.03);
-      irReturn.gain.setTargetAtTime(0.86, now, 0.03);
+      irTone.frequency.setTargetAtTime(5200 + sizeNorm * 2800, now, 0.03);
+      irDirect.gain.setTargetAtTime(0.80 - sizeNorm * 0.14, now, 0.03);
+      irSend.gain.setTargetAtTime(0.42 + sizeNorm * 0.34, now, 0.03);
+      irReturn.gain.setTargetAtTime(0.95, now, 0.03);
+
+      const glassCut =
+        params.vehicleType === 'luxury-sedan' ? 2100 :
+        params.vehicleType === 'suv' ? 2950 :
+        params.vehicleType === 'vintage' ? 3500 :
+        params.vehicleType === 'coupe' ? 2550 : 2700;
+      ambGlassFilter.frequency.setTargetAtTime(glassCut, now, 0.04);
+      ambSlapDelay.delayTime.setTargetAtTime(0.006 + sizeNorm * 0.0055, now, 0.04);
 
       micHPF.frequency.setTargetAtTime(mic.highpassFreq, now, 0.03);
       micBox.frequency.setTargetAtTime(mic.boxFreq, now, 0.03);
@@ -604,17 +690,17 @@ function buildDspCoreJs(): string {
       micPresence.Q.setTargetAtTime(mic.presenceQ, now, 0.03);
       micLPF.frequency.setTargetAtTime(mic.lowpassFreq, now, 0.03);
 
-      const width = Math.max(0.28, Math.min(1, mic.stereoWidth * (1 - (params.cabinBleed / 100) * 0.25)));
+      const width = Math.max(0.32, Math.min(1, mic.stereoWidth * (1 - (params.cabinBleed / 100) * 0.18)));
       const keep = 0.5 * (1 + width), blend = 0.5 * (1 - width);
       msLL.gain.setTargetAtTime(keep, now, 0.03); msLR.gain.setTargetAtTime(blend, now, 0.03);
       msRL.gain.setTargetAtTime(blend, now, 0.03); msRR.gain.setTargetAtTime(keep, now, 0.03);
 
       const comp = params.micCompression / 100;
-      micComp.threshold.setTargetAtTime(-8 - comp * 18, now, 0.03);
-      micComp.ratio.setTargetAtTime(1.25 + comp * 5.2, now, 0.03);
-      micComp.attack.setTargetAtTime(0.014 + (1 - comp) * 0.025, now, 0.03);
-      micComp.release.setTargetAtTime(0.14 + comp * 0.22, now, 0.03);
-      micMakeup.gain.setTargetAtTime(1.42 + comp * 0.38, now, 0.03);
+      micComp.threshold.setTargetAtTime(-10 - comp * 16, now, 0.03);
+      micComp.ratio.setTargetAtTime(1.3 + comp * 4.4, now, 0.03);
+      micComp.attack.setTargetAtTime(0.018 + (1 - comp) * 0.024, now, 0.03);
+      micComp.release.setTargetAtTime(0.16 + comp * 0.18, now, 0.03);
+      micMakeup.gain.setTargetAtTime(1.62 + comp * 0.34, now, 0.03);
 
       master.gain.setTargetAtTime(bypassed ? 1 : params.outputGain, now, 0.03);
 
@@ -659,7 +745,7 @@ function buildDspCoreJs(): string {
 }
 
 function buildContentJs(defaultParams: CarAudioParams): string {
-  return `// CabinMic All-Tabs Content Script (v1.4.0)
+  return `// CabinMic All-Tabs Content Script (v1.5.0)
 // Automatically hooks <audio> and <video> elements across every tab and frame.
 // Synced with your Chrome account via chrome.storage.sync.
 // Keeps ambience & thunder completely silent whenever media is paused or quiet.
@@ -890,7 +976,7 @@ function buildContentJs(defaultParams: CarAudioParams): string {
 }
 
 function buildBackgroundJs(defaultParams: CarAudioParams, defaultPresetId: string): string {
-  return `// CabinMic Manifest V3 Service Worker (v1.4.0)
+  return `// CabinMic Manifest V3 Service Worker (v1.5.0)
 // Global all-tabs mode synced across your Chrome account via chrome.storage.sync,
 // plus optional tabCapture + offscreen fallback for DRM/CORS sites (like Spotify Web).
 
@@ -1143,7 +1229,7 @@ function buildOffscreenHtml(): string {
 }
 
 function buildOffscreenJs(): string {
-  return `// CabinMic Offscreen Web Audio Engine (v1.4.0)
+  return `// CabinMic Offscreen Web Audio Engine (v1.5.0)
 // Optional fallback for DRM/CORS tabs (e.g., Spotify Web). Uses the same signal-gated dspCore.js.
 
 let activeCtx = null;
@@ -1496,7 +1582,7 @@ function buildPopupJs(defaultParams: CarAudioParams, defaultPresetId: string): s
     params: p.params,
   }));
 
-  return `// CabinMic Extension Popup Controller (v1.4.0)
+  return `// CabinMic Extension Popup Controller (v1.5.0)
 const PRESETS = ${JSON.stringify(compactPresets, null, 2)};
 const VEHICLE_TUNINGS = ${JSON.stringify(
     Object.fromEntries(Object.entries(VEHICLE_PROFILES).map(([k, v]) => [k, v.tuning])),
@@ -1709,7 +1795,7 @@ els.captureBtn.addEventListener('click', async () => {
 }
 
 function buildReadmeMd(presetName: string): string {
-  return `# CabinMic — All-Tabs Car Audio & Vibe Extension (v1.4.0)
+  return `# CabinMic — All-Tabs Car Audio & Vibe Extension (v1.5.0)
 
 Automatically turns audio across **all Chrome tabs** into balanced stereo car speakers (Full-Size SUV, Luxury Sedan, Everyday Sedan, Sports Coupe, Bass Hatchback, Classic Cruiser) with rain, thunder, wipers, coastal, and night vibes.
 
@@ -1734,7 +1820,7 @@ export function buildExtensionFiles(params: CarAudioParams, presetId: string, pr
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 configuration (v1.4.0) with all-tabs content scripts, scripting, storage sync, and tabCapture fallback.',
+      description: 'Manifest V3 configuration (v1.5.0) with all-tabs content scripts, scripting, storage sync, and tabCapture fallback.',
       content: buildManifestJson(),
     },
     {
