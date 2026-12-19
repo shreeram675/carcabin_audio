@@ -425,15 +425,15 @@ export function createAmbienceBuffer(ctx: BaseAudioContext, type: AmbienceType):
 
 export function ambienceGainFor(type: AmbienceType, level: number): number {
   const norm = Math.max(0, Math.min(1, level / 100));
-  if (type === 'thunderstorm') return norm * norm * 0.28 + norm * 0.08;
-  if (type === 'rain' || type === 'wipers') return norm * norm * 0.25 + norm * 0.07;
-  if (type === 'city-rain' || type === 'coastal') return norm * norm * 0.25 + norm * 0.072;
-  if (type === 'highway') return norm * norm * 0.19 + norm * 0.055;
-  if (type === 'summer-night') return norm * norm * 0.22 + norm * 0.06;
-  return norm * norm * 0.11 + norm * 0.032;
+  if (type === 'thunderstorm') return norm * norm * 0.46 + norm * 0.18;
+  if (type === 'rain' || type === 'wipers') return norm * norm * 0.42 + norm * 0.16;
+  if (type === 'city-rain' || type === 'coastal') return norm * norm * 0.40 + norm * 0.15;
+  if (type === 'highway') return norm * norm * 0.36 + norm * 0.14;
+  if (type === 'summer-night') return norm * norm * 0.34 + norm * 0.13;
+  return norm * norm * 0.24 + norm * 0.09;
 }
 
 export function thunderGainFor(level: number): number {
   const norm = Math.max(0, Math.min(1, level / 100));
-  return norm * norm * 0.46 + norm * 0.11;
+  return norm * norm * 0.64 + norm * 0.22;
 }

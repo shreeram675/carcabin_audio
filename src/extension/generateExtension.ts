@@ -14,7 +14,7 @@ function buildManifestJson(): string {
     {
       manifest_version: 3,
       name: 'CabinMic — Car Audio & Vibe Studio',
-      version: '1.5.1',
+      version: '1.6.0',
       description:
         'Ultra-realistic dual-way car speaker DSP with head-shadowed stereo crosstalk, tight cabin IR, glass-filtered rain/thunder/highway vibes, and silent-when-paused gating across all Chrome tabs.',
       permissions: ['storage', 'tabCapture', 'offscreen', 'activeTab', 'scripting'],
@@ -51,7 +51,7 @@ function buildManifestJson(): string {
 }
 
 function buildDspCoreJs(): string {
-  return `// CabinMic Shared Web Audio DSP Core (v1.5.1)
+  return `// CabinMic Shared Web Audio DSP Core (v1.6.0)
 // Dual-way door-woofer + delayed windshield-tweeter crossover, head-shadowed symmetrical
 // stereo crosstalk, physically-modeled tight cabin RT60 IR (normalize=false),
 // exterior-to-cabin glass-filtered ambience, and strict signal-gated silence when paused.
@@ -346,17 +346,17 @@ function buildDspCoreJs(): string {
 
   function ambienceGainFor(type, level) {
     const n = Math.max(0, Math.min(1, level / 100));
-    if (type === 'thunderstorm') return n * n * 0.28 + n * 0.08;
-    if (type === 'rain' || type === 'wipers') return n * n * 0.25 + n * 0.07;
-    if (type === 'city-rain' || type === 'coastal') return n * n * 0.25 + n * 0.072;
-    if (type === 'highway') return n * n * 0.19 + n * 0.055;
-    if (type === 'summer-night') return n * n * 0.22 + n * 0.06;
-    return n * n * 0.11 + n * 0.032;
+    if (type === 'thunderstorm') return n * n * 0.46 + n * 0.18;
+    if (type === 'rain' || type === 'wipers') return n * n * 0.42 + n * 0.16;
+    if (type === 'city-rain' || type === 'coastal') return n * n * 0.40 + n * 0.15;
+    if (type === 'highway') return n * n * 0.36 + n * 0.14;
+    if (type === 'summer-night') return n * n * 0.34 + n * 0.13;
+    return n * n * 0.24 + n * 0.09;
   }
 
   function thunderGainFor(level) {
     const n = Math.max(0, Math.min(1, level / 100));
-    return n * n * 0.46 + n * 0.11;
+    return n * n * 0.64 + n * 0.22;
   }
 
   function makeSpeakerCurve(driveNorm) {
@@ -429,7 +429,7 @@ function buildDspCoreJs(): string {
     const normCh = (d) => {
       let mean = 0; for (let i = 0; i < d.length; i++) mean += d[i]; mean /= d.length;
       let e = 0; for (let i = 0; i < d.length; i++) { d[i] -= mean; e += d[i] * d[i]; }
-      const g = e > 0 ? Math.min(2.4, 0.078 / Math.sqrt(e / d.length)) : 1;
+      const g = e > 0 ? Math.min(3.2, 0.135 / Math.sqrt(e / d.length)) : 1;
       for (let i = 0; i < d.length; i++) d[i] *= g;
     };
     normCh(left); normCh(right);
@@ -446,7 +446,7 @@ function buildDspCoreJs(): string {
     const signalScratch = new Float32Array(signalAnalyser.fftSize);
 
     const dryGain = ctx.createGain(), wetGain = ctx.createGain(), wetTrim = ctx.createGain();
-    wetTrim.gain.value = 0.58;
+    wetTrim.gain.value = 0.44;
 
     const subHPF = ctx.createBiquadFilter(); subHPF.type = 'highpass'; subHPF.Q.value = 0.71;
     const bassShelf = ctx.createBiquadFilter(); bassShelf.type = 'lowshelf';
@@ -665,18 +665,18 @@ function buildDspCoreJs(): string {
       };
       const sizeNorm = cabinSize / 100;
 
-      subHPF.frequency.setTargetAtTime(26 + (1 - sizeNorm) * 16, now, 0.03);
-      const effBass = Math.min(10.0, bassBoost * 0.76);
-      bassShelf.frequency.setTargetAtTime(params.bassFreq * 1.65, now, 0.03);
-      bassShelf.gain.setTargetAtTime(effBass * 0.48, now, 0.03);
+      subHPF.frequency.setTargetAtTime(28 + (1 - sizeNorm) * 20, now, 0.03);
+      const effBass = Math.min(12.0, bassBoost);
+      bassShelf.frequency.setTargetAtTime(params.bassFreq * 1.55, now, 0.03);
+      bassShelf.gain.setTargetAtTime(effBass * 0.56, now, 0.03);
       bassPeak.frequency.setTargetAtTime(params.bassFreq, now, 0.03);
-      bassPeak.gain.setTargetAtTime(effBass * 0.52, now, 0.03);
+      bassPeak.gain.setTargetAtTime(effBass * 0.62, now, 0.03);
 
       const box = params.cabinBoxiness / 100;
-      doorWarmth.gain.setTargetAtTime(box * 2.8, now, 0.03);
-      seatAbsorption.gain.setTargetAtTime(-1.1 - box * 2.2, now, 0.03);
-      dashPresence.gain.setTargetAtTime(box * 1.4 - 0.6, now, 0.03);
-      tweeterDelay.delayTime.setTargetAtTime(0.00095 + sizeNorm * 0.0007, now, 0.03);
+      doorWarmth.gain.setTargetAtTime(box * 4.6, now, 0.03);
+      seatAbsorption.gain.setTargetAtTime(-2.0 - box * 3.8, now, 0.03);
+      dashPresence.gain.setTargetAtTime(box * 1.8 + 0.6, now, 0.03);
+      tweeterDelay.delayTime.setTargetAtTime(0.00105 + sizeNorm * 0.0008, now, 0.03);
 
       const drive = params.speakerDrive / 100;
       if (Math.abs(drive - lastDrive) > 0.005) {
@@ -684,12 +684,12 @@ function buildDspCoreJs(): string {
         rattleShaper.curve = makeRattleCurve(drive);
         lastDrive = drive;
       }
-      rattleGain.gain.setTargetAtTime(drive * drive * 0.045, now, 0.03);
+      rattleGain.gain.setTargetAtTime(drive * drive * 0.065, now, 0.03);
       speakerLPF.frequency.setTargetAtTime(Math.max(5800, params.speakerCutoff), now, 0.03);
 
-      const cross = (params.cabinBleed / 100) * 0.36;
+      const cross = (params.cabinBleed / 100) * 0.44;
       const direct = 1 - cross * 0.35;
-      const crossMs = (0.38 + sizeNorm * 0.24) / 1000;
+      const crossMs = (0.42 + sizeNorm * 0.28) / 1000;
       gDL.gain.setTargetAtTime(direct, now, 0.03);
       gDR.gain.setTargetAtTime(direct, now, 0.03);
       gCLR.gain.setTargetAtTime(cross, now, 0.03);
@@ -701,18 +701,18 @@ function buildDspCoreJs(): string {
         convolver.buffer = createCarImpulseResponse(ctx, params.cabinSize);
         lastSize = params.cabinSize;
       }
-      irTone.frequency.setTargetAtTime(5200 + sizeNorm * 2800, now, 0.03);
-      irDirect.gain.setTargetAtTime(0.80 - sizeNorm * 0.14, now, 0.03);
-      irSend.gain.setTargetAtTime(0.42 + sizeNorm * 0.34, now, 0.03);
-      irReturn.gain.setTargetAtTime(0.95, now, 0.03);
+      irTone.frequency.setTargetAtTime(4800 + sizeNorm * 2800, now, 0.03);
+      irDirect.gain.setTargetAtTime(0.68 - sizeNorm * 0.16, now, 0.03);
+      irSend.gain.setTargetAtTime(0.72 + sizeNorm * 0.42, now, 0.03);
+      irReturn.gain.setTargetAtTime(1.15, now, 0.03);
 
       const glassCut =
-        params.vehicleType === 'luxury-sedan' ? 2100 :
-        params.vehicleType === 'suv' ? 2950 :
-        params.vehicleType === 'vintage' ? 3500 :
-        params.vehicleType === 'coupe' ? 2550 : 2700;
+        params.vehicleType === 'luxury-sedan' ? 2600 :
+        params.vehicleType === 'suv' ? 3600 :
+        params.vehicleType === 'vintage' ? 4200 :
+        params.vehicleType === 'coupe' ? 3100 : 3300;
       ambGlassFilter.frequency.setTargetAtTime(glassCut, now, 0.04);
-      ambSlapDelay.delayTime.setTargetAtTime(0.006 + sizeNorm * 0.0055, now, 0.04);
+      ambSlapDelay.delayTime.setTargetAtTime(0.0065 + sizeNorm * 0.006, now, 0.04);
 
       micHPF.frequency.setTargetAtTime(mic.highpassFreq, now, 0.03);
       micBox.frequency.setTargetAtTime(mic.boxFreq, now, 0.03);
@@ -722,17 +722,17 @@ function buildDspCoreJs(): string {
       micPresence.Q.setTargetAtTime(mic.presenceQ, now, 0.03);
       micLPF.frequency.setTargetAtTime(mic.lowpassFreq, now, 0.03);
 
-      const width = Math.max(0.32, Math.min(1, mic.stereoWidth * (1 - (params.cabinBleed / 100) * 0.18)));
+      const width = Math.max(0.32, Math.min(1, mic.stereoWidth * (1 - (params.cabinBleed / 100) * 0.22)));
       const keep = 0.5 * (1 + width), blend = 0.5 * (1 - width);
       msLL.gain.setTargetAtTime(keep, now, 0.03); msLR.gain.setTargetAtTime(blend, now, 0.03);
       msRL.gain.setTargetAtTime(blend, now, 0.03); msRR.gain.setTargetAtTime(keep, now, 0.03);
 
       const comp = params.micCompression / 100;
-      micComp.threshold.setTargetAtTime(-10 - comp * 16, now, 0.03);
-      micComp.ratio.setTargetAtTime(1.3 + comp * 4.4, now, 0.03);
-      micComp.attack.setTargetAtTime(0.018 + (1 - comp) * 0.024, now, 0.03);
-      micComp.release.setTargetAtTime(0.16 + comp * 0.18, now, 0.03);
-      micMakeup.gain.setTargetAtTime(1.62 + comp * 0.34, now, 0.03);
+      micComp.threshold.setTargetAtTime(-12 - comp * 16, now, 0.03);
+      micComp.ratio.setTargetAtTime(1.5 + comp * 4.5, now, 0.03);
+      micComp.attack.setTargetAtTime(0.016 + (1 - comp) * 0.022, now, 0.03);
+      micComp.release.setTargetAtTime(0.15 + comp * 0.18, now, 0.03);
+      micMakeup.gain.setTargetAtTime(1.68 + comp * 0.36, now, 0.03);
 
       master.gain.setTargetAtTime(bypassed ? 1 : params.outputGain, now, 0.03);
 
@@ -777,7 +777,7 @@ function buildDspCoreJs(): string {
 }
 
 function buildContentJs(defaultParams: CarAudioParams): string {
-  return `// CabinMic All-Tabs Content Script (v1.5.1)
+  return `// CabinMic All-Tabs Content Script (v1.6.0)
 // Automatically hooks <audio> and <video> elements across every tab and frame.
 // Synced with your Chrome account via chrome.storage.sync.
 // Keeps ambience & thunder completely silent whenever media is paused or quiet.
@@ -852,6 +852,17 @@ function buildContentJs(defaultParams: CarAudioParams): string {
     return engine;
   }
 
+  function reportHooked() {
+    try {
+      let alive = 0;
+      for (const el of activeElements) {
+        if (el.isConnected) alive += 1;
+        else activeElements.delete(el);
+      }
+      chrome.runtime.sendMessage({ type: 'TAB_MEDIA_HOOKED', count: alive }).catch(() => {});
+    } catch {}
+  }
+
   function reportDrmSkip() {
     try {
       chrome.runtime.sendMessage({ type: 'TAB_MEDIA_SKIPPED' }).catch(() => {});
@@ -876,6 +887,7 @@ function buildContentJs(defaultParams: CarAudioParams): string {
       sourceNode.connect(eng.input);
       hookedElements.set(el, sourceNode);
       activeElements.add(el);
+      reportHooked();
 
       if (audioCtx.state === 'suspended' && !el.paused) {
         audioCtx.resume().catch(() => {});
@@ -910,37 +922,41 @@ function buildContentJs(defaultParams: CarAudioParams): string {
 
   function scanNode(root) {
     if (!globalEnabled || tabCapturedByOffscreen) return;
-    if (!root || typeof root.querySelectorAll !== 'function') return;
+    if (!root) return;
     if (root instanceof HTMLMediaElement) hookMediaElement(root);
-    const list = root.querySelectorAll('audio, video');
-    for (let i = 0; i < list.length; i++) {
-      if (!list[i].paused) hookMediaElement(list[i]);
+    if (typeof root.querySelectorAll === 'function') {
+      const list = root.querySelectorAll('audio, video');
+      for (let i = 0; i < list.length; i++) {
+        if (!list[i].paused) hookMediaElement(list[i]);
+      }
+      const all = root.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].shadowRoot) scanNode(all[i].shadowRoot);
+      }
     }
   }
 
-  // Capture-phase listener catches any <audio>/<video> starting playback anywhere (incl. SPAs)
-  document.addEventListener(
-    'play',
-    (e) => {
-      if (e.target instanceof HTMLMediaElement) {
-        hookMediaElement(e.target);
-        if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-        syncEnginePlaybackState();
-      }
-    },
-    true
-  );
+  function resumeAudioOnGesture() {
+    if (audioCtx && audioCtx.state === 'suspended' && globalEnabled && !tabCapturedByOffscreen) {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+  document.addEventListener('pointerdown', resumeAudioOnGesture, true);
+  document.addEventListener('keydown', resumeAudioOnGesture, true);
 
-  document.addEventListener(
-    'playing',
-    (e) => {
-      if (e.target instanceof HTMLMediaElement) {
-        hookMediaElement(e.target);
-        syncEnginePlaybackState();
-      }
-    },
-    true
-  );
+  // Capture-phase listeners catch any <audio>/<video> starting playback anywhere (incl. SPAs & Shadow DOM)
+  const onCaptureMedia = (e) => {
+    const t = e.composedPath ? e.composedPath()[0] : e.target;
+    if (t instanceof HTMLMediaElement) {
+      hookMediaElement(t);
+      if (audioCtx && audioCtx.state === 'suspended' && !t.paused) audioCtx.resume().catch(() => {});
+      syncEnginePlaybackState();
+    }
+  };
+  document.addEventListener('play', onCaptureMedia, true);
+  document.addEventListener('playing', onCaptureMedia, true);
+  document.addEventListener('canplay', onCaptureMedia, true);
+  document.addEventListener('loadedmetadata', onCaptureMedia, true);
 
   // Watch dynamic media elements inserted later
   function startObserver() {
@@ -1082,7 +1098,7 @@ function buildContentJs(defaultParams: CarAudioParams): string {
 }
 
 function buildBackgroundJs(defaultParams: CarAudioParams, defaultPresetId: string): string {
-  return `// CabinMic Manifest V3 Service Worker (v1.5.1)
+  return `// CabinMic Manifest V3 Service Worker (v1.6.0)
 // Global all-tabs mode synced across your Chrome account via chrome.storage.sync,
 // plus optional tabCapture + offscreen fallback for DRM/CORS sites (like Spotify Web).
 
@@ -1091,6 +1107,7 @@ const DEFAULT_PRESET_ID = ${JSON.stringify(defaultPresetId)};
 
 let capturedTabId = null;
 const skippedMediaTabs = new Set();
+const hookedTabCounts = new Map();
 let syncWriteTimer = null;
 
 function getLocalArea() {
@@ -1258,11 +1275,15 @@ chrome.runtime.onStartup.addListener(async () => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   skippedMediaTabs.delete(tabId);
+  hookedTabCounts.delete(tabId);
   if (tabId === capturedTabId) stopActiveCapture();
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.status === 'loading') skippedMediaTabs.delete(tabId);
+  if (info.status === 'loading') {
+    skippedMediaTabs.delete(tabId);
+    hookedTabCounts.delete(tabId);
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -1273,6 +1294,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg.type === 'IS_TAB_CAPTURED') {
         const tabId = sender?.tab?.id ?? null;
         sendResponse({ ok: true, captured: tabId !== null && tabId === capturedTabId });
+        return;
+      }
+
+      if (msg.type === 'TAB_MEDIA_HOOKED') {
+        if (sender?.tab?.id) {
+          const prev = hookedTabCounts.get(sender.tab.id) || 0;
+          hookedTabCounts.set(sender.tab.id, Math.max(prev, Number(msg.count) || 1));
+        }
+        sendResponse({ ok: true });
         return;
       }
 
@@ -1291,6 +1321,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           enabled: stored.enabled,
           capturedTabId,
           tabSkippedDrm: tabId !== null && skippedMediaTabs.has(tabId),
+          tabHookedCount: tabId !== null ? (hookedTabCounts.get(tabId) || 0) : 0,
           params: stored.params,
           presetId: stored.presetId,
         });
@@ -1348,6 +1379,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
         if (result && result.ok) {
           capturedTabId = tabId;
+          skippedMediaTabs.delete(tabId);
           notifyTabCapture(tabId, true);
           updateBadge(true, true);
           sendResponse({ ok: true, capturedTabId });
@@ -1400,7 +1432,7 @@ function buildOffscreenHtml(): string {
 }
 
 function buildOffscreenJs(): string {
-  return `// CabinMic Offscreen Web Audio Engine (v1.5.1)
+  return `// CabinMic Offscreen Web Audio Engine (v1.6.0)
 // Optional fallback for DRM/CORS tabs (e.g., Spotify Web). Uses the same signal-gated dspCore.js.
 
 let activeCtx = null;
@@ -1474,8 +1506,8 @@ function buildPopupHtml(): string {
         <button id="toggleBtn" class="power-btn" type="button">
           Active on All Tabs
         </button>
-        <p class="power-hint">
-          Works automatically on every tab &amp; syncs with your Chrome account. Ambience stays silent when music is paused.
+        <p id="tabDiag" class="power-hint">
+          Checking this tab's audio stream...
         </p>
         <button id="captureBtn" class="fallback-btn" type="button">
           Use Tab Capture on This Tab (Spotify / DRM)
@@ -1753,7 +1785,7 @@ function buildPopupJs(defaultParams: CarAudioParams, defaultPresetId: string): s
     params: p.params,
   }));
 
-  return `// CabinMic Extension Popup Controller (v1.5.1)
+  return `// CabinMic Extension Popup Controller (v1.6.0)
 const PRESETS = ${JSON.stringify(compactPresets, null, 2)};
 const VEHICLE_TUNINGS = ${JSON.stringify(
     Object.fromEntries(Object.entries(VEHICLE_PROFILES).map(([k, v]) => [k, v.tuning])),
@@ -1766,12 +1798,14 @@ let state = {
   capturedTabId: null,
   currentTabId: null,
   tabSkippedDrm: false,
+  tabHookedCount: 0,
   presetId: ${JSON.stringify(defaultPresetId)},
   params: ${JSON.stringify(defaultParams, null, 2)},
 };
 
 const els = {
   toggleBtn: document.getElementById('toggleBtn'),
+  tabDiag: document.getElementById('tabDiag'),
   captureBtn: document.getElementById('captureBtn'),
   statusText: document.getElementById('statusText'),
   errorBox: document.getElementById('errorBox'),
@@ -1859,6 +1893,20 @@ function syncInputs() {
       ? 'All Tabs ON'
       : 'Off';
   els.statusText.classList.toggle('active', state.enabled || isThisTabCaptured);
+
+  if (els.tabDiag) {
+    if (isThisTabCaptured) {
+      els.tabDiag.textContent = 'Processing all audio on this tab via Tab Capture (silent when paused).';
+    } else if (!state.enabled) {
+      els.tabDiag.textContent = 'CabinMic is off — playing original browser audio.';
+    } else if (state.tabSkippedDrm && state.tabHookedCount === 0) {
+      els.tabDiag.textContent = 'This site blocks direct hooking (DRM/CORS) — click Use Tab Capture below.';
+    } else if (state.tabHookedCount > 0) {
+      els.tabDiag.textContent = 'Active — processing ' + state.tabHookedCount + ' audio stream(s) on this tab.';
+    } else {
+      els.tabDiag.textContent = 'Ready on all tabs — press play to process (or click Tab Capture if a site ignores it).';
+    }
+  }
 }
 
 let pushTimer = null;
@@ -1985,6 +2033,7 @@ els.captureBtn.addEventListener('click', async () => {
     state.enabled = Boolean(res.enabled);
     state.capturedTabId = res.capturedTabId;
     state.tabSkippedDrm = Boolean(res.tabSkippedDrm);
+    state.tabHookedCount = Number(res.tabHookedCount) || 0;
     state.params = { ...state.params, ...res.params };
     state.presetId = res.presetId || state.presetId;
   }
@@ -1995,7 +2044,7 @@ els.captureBtn.addEventListener('click', async () => {
 }
 
 function buildReadmeMd(presetName: string): string {
-  return `# CabinMic — All-Tabs Car Audio & Vibe Extension (v1.5.1)
+  return `# CabinMic — All-Tabs Car Audio & Vibe Extension (v1.6.0)
 
 Automatically turns audio across **all Chrome tabs** into balanced stereo car speakers (Full-Size SUV, Luxury Sedan, Everyday Sedan, Sports Coupe, Bass Hatchback, Classic Cruiser) with rain, thunder, wipers, coastal, and night vibes.
 
@@ -2020,7 +2069,7 @@ export function buildExtensionFiles(params: CarAudioParams, presetId: string, pr
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 configuration (v1.5.1) with all-tabs content scripts, scripting, storage sync, and tabCapture fallback.',
+      description: 'Manifest V3 configuration (v1.6.0) with all-tabs content scripts, scripting, storage sync, and tabCapture fallback.',
       content: buildManifestJson(),
     },
     {

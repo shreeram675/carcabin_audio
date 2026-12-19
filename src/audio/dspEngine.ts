@@ -121,7 +121,7 @@ export function createCarImpulseResponse(ctx: BaseAudioContext, cabinSize: numbe
       energy += data[i] * data[i];
     }
     const rms = Math.sqrt(energy / data.length);
-    const gain = rms > 0 ? Math.min(2.4, 0.078 / rms) : 1;
+    const gain = rms > 0 ? Math.min(3.2, 0.135 / rms) : 1;
     for (let i = 0; i < data.length; i++) data[i] *= gain;
   };
   normalizeChannel(left);
@@ -248,7 +248,7 @@ export class CarAudioEngine {
     this.dryGain = ctx.createGain();
     this.wetMixGain = ctx.createGain();
     this.wetTrim = ctx.createGain();
-    this.wetTrim.gain.value = 0.58;
+    this.wetTrim.gain.value = 0.44;
 
     // Stage 1: Pressure-zone cabin bass + Dual-way crossover
     this.subHPF = ctx.createBiquadFilter();
@@ -603,21 +603,21 @@ export class CarAudioEngine {
     const sizeNorm = Math.max(0, Math.min(1, next.cabinSize / 100));
 
     // Pressure-zone cabin bass curve
-    const subFreq = 26 + (1 - sizeNorm) * 16;
+    const subFreq = 28 + (1 - sizeNorm) * 20;
     this.subHPF.frequency.setTargetAtTime(subFreq, now, 0.03);
 
-    const effectiveBass = Math.min(10.0, next.bassBoost * 0.76);
-    this.bassShelf.frequency.setTargetAtTime(next.bassFreq * 1.65, now, 0.03);
-    this.bassShelf.gain.setTargetAtTime(effectiveBass * 0.48, now, 0.03);
+    const effectiveBass = Math.min(12.0, next.bassBoost);
+    this.bassShelf.frequency.setTargetAtTime(next.bassFreq * 1.55, now, 0.03);
+    this.bassShelf.gain.setTargetAtTime(effectiveBass * 0.56, now, 0.03);
     this.bassPeak.frequency.setTargetAtTime(next.bassFreq, now, 0.03);
-    this.bassPeak.gain.setTargetAtTime(effectiveBass * 0.52, now, 0.03);
+    this.bassPeak.gain.setTargetAtTime(effectiveBass * 0.62, now, 0.03);
 
     // Dual-way speaker voicing
     const boxNorm = next.cabinBoxiness / 100;
-    this.doorWarmth.gain.setTargetAtTime(boxNorm * 2.8, now, 0.03);
-    this.seatAbsorption.gain.setTargetAtTime(-1.1 - boxNorm * 2.2, now, 0.03);
-    this.dashPresence.gain.setTargetAtTime(boxNorm * 1.4 - 0.6, now, 0.03);
-    this.tweeterDelay.delayTime.setTargetAtTime(0.00095 + sizeNorm * 0.0007, now, 0.03);
+    this.doorWarmth.gain.setTargetAtTime(boxNorm * 4.6, now, 0.03);
+    this.seatAbsorption.gain.setTargetAtTime(-2.0 - boxNorm * 3.8, now, 0.03);
+    this.dashPresence.gain.setTargetAtTime(boxNorm * 1.8 + 0.6, now, 0.03);
+    this.tweeterDelay.delayTime.setTargetAtTime(0.00105 + sizeNorm * 0.0008, now, 0.03);
 
     const driveNorm = next.speakerDrive / 100;
     if (Math.abs(driveNorm - this.lastDrive) > 0.005) {
@@ -625,13 +625,13 @@ export class CarAudioEngine {
       this.rattleShaper.curve = makeRattleCurve(driveNorm);
       this.lastDrive = driveNorm;
     }
-    this.rattleGain.gain.setTargetAtTime(driveNorm * driveNorm * 0.045, now, 0.03);
+    this.rattleGain.gain.setTargetAtTime(driveNorm * driveNorm * 0.065, now, 0.03);
     this.speakerLPF.frequency.setTargetAtTime(Math.max(5800, next.speakerCutoff), now, 0.03);
 
     // Delayed + Head-Shadowed Symmetrical Stereo Crosstalk (100% balanced L/R!)
-    const cross = (next.cabinBleed / 100) * 0.36;
+    const cross = (next.cabinBleed / 100) * 0.44;
     const direct = 1 - cross * 0.35;
-    const crossMs = (0.38 + sizeNorm * 0.24) / 1000;
+    const crossMs = (0.42 + sizeNorm * 0.28) / 1000;
     this.gainDirectL.gain.setTargetAtTime(direct, now, 0.03);
     this.gainDirectR.gain.setTargetAtTime(direct, now, 0.03);
     this.gainCrossLR.gain.setTargetAtTime(cross, now, 0.03);
@@ -644,19 +644,19 @@ export class CarAudioEngine {
       this.convolver.buffer = createCarImpulseResponse(this.ctx, next.cabinSize);
       this.lastCabinSize = next.cabinSize;
     }
-    this.irToneFilter.frequency.setTargetAtTime(5200 + sizeNorm * 2800, now, 0.03);
-    this.irDirect.gain.setTargetAtTime(0.80 - sizeNorm * 0.14, now, 0.03);
-    this.irSend.gain.setTargetAtTime(0.42 + sizeNorm * 0.34, now, 0.03);
-    this.irReturn.gain.setTargetAtTime(0.95, now, 0.03);
+    this.irToneFilter.frequency.setTargetAtTime(4800 + sizeNorm * 2800, now, 0.03);
+    this.irDirect.gain.setTargetAtTime(0.68 - sizeNorm * 0.16, now, 0.03);
+    this.irSend.gain.setTargetAtTime(0.72 + sizeNorm * 0.42, now, 0.03);
+    this.irReturn.gain.setTargetAtTime(1.15, now, 0.03);
 
     // Exterior-to-cabin glass transmission damping (luxury sedan insulated, classic/SUV airy)
     const glassCut =
-      next.vehicleType === 'luxury-sedan' ? 2100 :
-      next.vehicleType === 'suv' ? 2950 :
-      next.vehicleType === 'vintage' ? 3500 :
-      next.vehicleType === 'coupe' ? 2550 : 2700;
+      next.vehicleType === 'luxury-sedan' ? 2600 :
+      next.vehicleType === 'suv' ? 3600 :
+      next.vehicleType === 'vintage' ? 4200 :
+      next.vehicleType === 'coupe' ? 3100 : 3300;
     this.ambGlassFilter.frequency.setTargetAtTime(glassCut, now, 0.04);
-    this.ambSlapDelay.delayTime.setTargetAtTime(0.006 + sizeNorm * 0.0055, now, 0.04);
+    this.ambSlapDelay.delayTime.setTargetAtTime(0.0065 + sizeNorm * 0.006, now, 0.04);
 
     // Mic capsule
     this.micHPF.frequency.setTargetAtTime(mic.highpassFreq, now, 0.03);
@@ -667,7 +667,7 @@ export class CarAudioEngine {
     this.micPresence.Q.setTargetAtTime(mic.presenceQ, now, 0.03);
     this.micLPF.frequency.setTargetAtTime(mic.lowpassFreq, now, 0.03);
 
-    const bleedNarrow = 1 - (next.cabinBleed / 100) * 0.18;
+    const bleedNarrow = 1 - (next.cabinBleed / 100) * 0.22;
     const width = Math.max(0.32, Math.min(1, mic.stereoWidth * bleedNarrow));
     const keep = 0.5 * (1 + width);
     const blend = 0.5 * (1 - width);
@@ -678,11 +678,11 @@ export class CarAudioEngine {
 
     // Organic cabin air AGC + unity-matched perceived loudness
     const compNorm = next.micCompression / 100;
-    this.micComp.threshold.setTargetAtTime(-10 - compNorm * 16, now, 0.03);
-    this.micComp.ratio.setTargetAtTime(1.3 + compNorm * 4.4, now, 0.03);
-    this.micComp.attack.setTargetAtTime(0.018 + (1 - compNorm) * 0.024, now, 0.03);
-    this.micComp.release.setTargetAtTime(0.16 + compNorm * 0.18, now, 0.03);
-    this.micMakeup.gain.setTargetAtTime(1.62 + compNorm * 0.34, now, 0.03);
+    this.micComp.threshold.setTargetAtTime(-12 - compNorm * 16, now, 0.03);
+    this.micComp.ratio.setTargetAtTime(1.5 + compNorm * 4.5, now, 0.03);
+    this.micComp.attack.setTargetAtTime(0.016 + (1 - compNorm) * 0.022, now, 0.03);
+    this.micComp.release.setTargetAtTime(0.15 + compNorm * 0.18, now, 0.03);
+    this.micMakeup.gain.setTargetAtTime(1.68 + compNorm * 0.36, now, 0.03);
 
     this.masterGain.gain.setTargetAtTime(this.bypassed ? 1 : next.outputGain, now, 0.03);
 
@@ -802,24 +802,24 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   const sizeNorm = Math.max(0, Math.min(1, params.cabinSize / 100));
 
   const wetTrim = offline.createGain();
-  wetTrim.gain.value = 0.58;
+  wetTrim.gain.value = 0.44;
 
   const subHPF = offline.createBiquadFilter();
   subHPF.type = 'highpass';
-  subHPF.frequency.value = 26 + (1 - sizeNorm) * 16;
+  subHPF.frequency.value = 28 + (1 - sizeNorm) * 20;
   subHPF.Q.value = 0.71;
 
-  const effectiveBass = Math.min(10.0, params.bassBoost * 0.76);
+  const effectiveBass = Math.min(12.0, params.bassBoost);
   const bassShelf = offline.createBiquadFilter();
   bassShelf.type = 'lowshelf';
-  bassShelf.frequency.value = params.bassFreq * 1.65;
-  bassShelf.gain.value = effectiveBass * 0.48;
+  bassShelf.frequency.value = params.bassFreq * 1.55;
+  bassShelf.gain.value = effectiveBass * 0.56;
 
   const bassPeak = offline.createBiquadFilter();
   bassPeak.type = 'peaking';
   bassPeak.frequency.value = params.bassFreq;
   bassPeak.Q.value = 1.05;
-  bassPeak.gain.value = effectiveBass * 0.52;
+  bassPeak.gain.value = effectiveBass * 0.62;
 
   const wooferLPF = offline.createBiquadFilter();
   wooferLPF.type = 'lowpass';
@@ -831,13 +831,13 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   doorWarmth.type = 'peaking';
   doorWarmth.frequency.value = 185;
   doorWarmth.Q.value = 1.15;
-  doorWarmth.gain.value = boxNorm * 2.8;
+  doorWarmth.gain.value = boxNorm * 4.6;
 
   const seatAbsorption = offline.createBiquadFilter();
   seatAbsorption.type = 'peaking';
   seatAbsorption.frequency.value = 390;
   seatAbsorption.Q.value = 0.85;
-  seatAbsorption.gain.value = -1.1 - boxNorm * 2.2;
+  seatAbsorption.gain.value = -2.0 - boxNorm * 3.8;
 
   const driveNorm = params.speakerDrive / 100;
   const speakerShaper = offline.createWaveShaper();
@@ -851,19 +851,19 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   const rattleShaper = offline.createWaveShaper();
   rattleShaper.curve = makeRattleCurve(driveNorm);
   const rattleGain = offline.createGain();
-  rattleGain.gain.value = driveNorm * driveNorm * 0.045;
+  rattleGain.gain.value = driveNorm * driveNorm * 0.065;
 
   const tweeterHPF = offline.createBiquadFilter();
   tweeterHPF.type = 'highpass';
   tweeterHPF.frequency.value = 2650;
   tweeterHPF.Q.value = 0.62;
   const tweeterDelay = offline.createDelay(0.02);
-  tweeterDelay.delayTime.value = 0.00095 + sizeNorm * 0.0007;
+  tweeterDelay.delayTime.value = 0.00105 + sizeNorm * 0.0008;
   const dashPresence = offline.createBiquadFilter();
   dashPresence.type = 'peaking';
   dashPresence.frequency.value = 3400;
   dashPresence.Q.value = 0.9;
-  dashPresence.gain.value = boxNorm * 1.4 - 0.6;
+  dashPresence.gain.value = boxNorm * 1.8 + 0.6;
   const tweeterGain = offline.createGain();
   tweeterGain.gain.value = 0.84;
 
@@ -875,9 +875,9 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
 
   const splitter = offline.createChannelSplitter(2);
   const merger = offline.createChannelMerger(2);
-  const cross = (params.cabinBleed / 100) * 0.36;
+  const cross = (params.cabinBleed / 100) * 0.44;
   const direct = 1 - cross * 0.35;
-  const crossMs = (0.38 + sizeNorm * 0.24) / 1000;
+  const crossMs = (0.42 + sizeNorm * 0.28) / 1000;
   const gDL = offline.createGain(); gDL.gain.value = direct;
   const gDR = offline.createGain(); gDR.gain.value = direct;
   const gCLR = offline.createGain(); gCLR.gain.value = cross;
@@ -892,11 +892,11 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   convolver.buffer = createCarImpulseResponse(offline, params.cabinSize);
   const irToneFilter = offline.createBiquadFilter();
   irToneFilter.type = 'lowpass';
-  irToneFilter.frequency.value = 5200 + sizeNorm * 2800;
+  irToneFilter.frequency.value = 4800 + sizeNorm * 2800;
   irToneFilter.Q.value = 0.65;
-  const irDirect = offline.createGain(); irDirect.gain.value = 0.80 - sizeNorm * 0.14;
-  const irSend = offline.createGain(); irSend.gain.value = 0.42 + sizeNorm * 0.34;
-  const irReturn = offline.createGain(); irReturn.gain.value = 0.95;
+  const irDirect = offline.createGain(); irDirect.gain.value = 0.68 - sizeNorm * 0.16;
+  const irSend = offline.createGain(); irSend.gain.value = 0.72 + sizeNorm * 0.42;
+  const irReturn = offline.createGain(); irReturn.gain.value = 1.15;
   const cabinBus = offline.createGain();
 
   const micHPF = offline.createBiquadFilter();
@@ -923,7 +923,7 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
 
   const widthSplitter = offline.createChannelSplitter(2);
   const widthMerger = offline.createChannelMerger(2);
-  const bleedNarrow = 1 - (params.cabinBleed / 100) * 0.18;
+  const bleedNarrow = 1 - (params.cabinBleed / 100) * 0.22;
   const width = Math.max(0.32, Math.min(1, mic.stereoWidth * bleedNarrow));
   const keep = 0.5 * (1 + width);
   const blend = 0.5 * (1 - width);
@@ -934,14 +934,14 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
 
   const compNorm = params.micCompression / 100;
   const micComp = offline.createDynamicsCompressor();
-  micComp.threshold.value = -10 - compNorm * 16;
+  micComp.threshold.value = -12 - compNorm * 16;
   micComp.knee.value = 18;
-  micComp.ratio.value = 1.3 + compNorm * 4.4;
-  micComp.attack.value = 0.018 + (1 - compNorm) * 0.024;
-  micComp.release.value = 0.16 + compNorm * 0.18;
+  micComp.ratio.value = 1.5 + compNorm * 4.5;
+  micComp.attack.value = 0.016 + (1 - compNorm) * 0.022;
+  micComp.release.value = 0.15 + compNorm * 0.18;
 
   const micMakeup = offline.createGain();
-  micMakeup.gain.value = 1.62 + compNorm * 0.34;
+  micMakeup.gain.value = 1.68 + compNorm * 0.36;
 
   const dryGain = offline.createGain();
   const wetGain = offline.createGain();
@@ -1001,10 +1001,10 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
     vibeGate.connect(master);
 
     const glassCut =
-      params.vehicleType === 'luxury-sedan' ? 2100 :
-      params.vehicleType === 'suv' ? 2950 :
-      params.vehicleType === 'vintage' ? 3500 :
-      params.vehicleType === 'coupe' ? 2550 : 2700;
+      params.vehicleType === 'luxury-sedan' ? 2600 :
+      params.vehicleType === 'suv' ? 3600 :
+      params.vehicleType === 'vintage' ? 4200 :
+      params.vehicleType === 'coupe' ? 3100 : 3300;
 
     if (params.ambienceType !== 'none' && params.ambienceLevel > 0) {
       const ambBuf = createAmbienceBuffer(offline, params.ambienceType);
@@ -1019,7 +1019,7 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
         glass.frequency.value = glassCut;
         glass.Q.value = 0.65;
         const ambD = offline.createGain(); ambD.gain.value = 0.84;
-        const slap = offline.createDelay(0.05); slap.delayTime.value = 0.006 + sizeNorm * 0.0055;
+        const slap = offline.createDelay(0.05); slap.delayTime.value = 0.0065 + sizeNorm * 0.006;
         const slapF = offline.createBiquadFilter(); slapF.type = 'lowpass'; slapF.frequency.value = 1900;
         const slapG = offline.createGain(); slapG.gain.value = 0.22;
 

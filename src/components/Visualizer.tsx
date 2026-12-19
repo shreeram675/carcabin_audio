@@ -156,17 +156,17 @@ export function Visualizer({ engine, isPlaying, bypassed, params }: VisualizerPr
           const t = i / steps;
           const freq = 20 * Math.pow(1000, t);
           let db = 0;
-          const subCut = 26 + (1 - params.cabinSize / 100) * 16;
+          const subCut = 28 + (1 - params.cabinSize / 100) * 20;
           if (freq < subCut * 1.1) {
             db -= (1 - freq / (subCut * 1.1)) * 10;
           }
-          const effBass = Math.min(10.0, params.bassBoost * 0.76);
+          const effBass = Math.min(12.0, params.bassBoost);
           const bassDist = Math.log2(freq / params.bassFreq);
-          db += Math.exp(-bassDist * bassDist * 1.25) * (effBass * 0.84);
+          db += Math.exp(-bassDist * bassDist * 1.25) * (effBass * 0.96);
           const boxNorm = params.cabinBoxiness / 100;
-          db += Math.exp(-Math.pow(Math.log2(freq / 185), 2) * 2.2) * (boxNorm * 2.8);
-          db -= Math.exp(-Math.pow(Math.log2(freq / 390), 2) * 1.7) * (1.1 + boxNorm * 2.2);
-          db += Math.exp(-Math.pow(Math.log2(freq / 3400), 2) * 1.8) * (boxNorm * 1.4 - 0.6);
+          db += Math.exp(-Math.pow(Math.log2(freq / 185), 2) * 2.2) * (boxNorm * 4.6);
+          db -= Math.exp(-Math.pow(Math.log2(freq / 390), 2) * 1.7) * (2.0 + boxNorm * 3.8);
+          db += Math.exp(-Math.pow(Math.log2(freq / 3400), 2) * 1.8) * (boxNorm * 1.8 + 0.6);
           if (freq < mic.highpassFreq) {
             db -= Math.pow(Math.log2(mic.highpassFreq / freq), 1.2) * 4.5;
           }
