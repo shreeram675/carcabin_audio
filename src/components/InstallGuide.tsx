@@ -26,7 +26,7 @@ const STEPS = [
   {
     number: '04',
     title: 'Enable on any audio tab',
-    body: 'Open YouTube, Spotify Web, SoundCloud, or a podcast tab. Click the CabinMic icon and press Enable on This Tab. Adjust presets, seat position, mic type, and ambience live.',
+    body: 'Open YouTube, Spotify Web, SoundCloud, or a podcast tab. Click the CabinMic icon and press Enable on This Tab. Layer rain, thunder, wipers, coastal waves, or summer crickets live.',
   },
 ];
 
@@ -75,7 +75,7 @@ export function InstallGuide({ onDownloadZip, isDownloading, presetName }: Insta
             <div className="absolute inset-0 bg-gradient-to-t from-[#0E1012]/80 via-transparent to-transparent" />
             <div className="absolute bottom-4 left-5 right-5 flex items-center justify-between text-xs text-[#D6DCE3]">
               <span>Manifest V3 · tabCapture + Offscreen Web Audio</span>
-              <span className="font-mono tabular-nums text-[#E59A38]">v1.1.0</span>
+              <span className="font-mono tabular-nums text-[#E59A38]">v1.2.0</span>
             </div>
           </div>
         </div>
@@ -103,10 +103,10 @@ export function InstallGuide({ onDownloadZip, isDownloading, presetName }: Insta
       <div className="grid grid-cols-1 gap-8 border-t border-[#22262C] pt-10 md:grid-cols-2">
         <div className="space-y-3">
           <h2 className="font-display text-xl font-semibold text-[#ECEEF0]">
-            Why it sounds recorded inside a car
+            Balanced stereo, real cabin atmosphere
           </h2>
           <p className="text-sm leading-relaxed text-[#9AA2AC]">
-            Simple EQ filters only muffle music. CabinMic models the full physical chain: pressurized low-end cabin gain, hollow plastic door-panel resonance, subtle cone saturation and door-trim buzz on bass hits, micro-delays for your chosen seat, dense 2–42 ms glass early reflections, and finally a microphone capsule with realistic AGC pumping that ducks the track whenever a kick hits.
+            Left and right speakers stay perfectly balanced so audio never pulls to one ear. CabinMic models pressurized low-end cabin gain, subtle door-panel warmth, smooth Gaussian glass reflections, pleasant microphone curves, and rich stereo soundscapes including soft rain, rolling distant thunder, muffled wipers, wet city streets, coastal waves, and summer crickets.
           </p>
         </div>
 

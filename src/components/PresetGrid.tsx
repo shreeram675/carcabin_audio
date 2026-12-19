@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react';
-import { AMBIENCE_OPTIONS, MIC_PROFILES, SEAT_POSITIONS } from '../audio/presets';
+import { AMBIENCE_OPTIONS, MIC_PROFILES } from '../audio/presets';
 import type { CarAudioParams, PresetDefinition } from '../audio/types';
 
 interface PresetGridProps {
@@ -13,7 +13,6 @@ function buildMiniCurvePath(params: CarAudioParams): string {
   const mic = MIC_PROFILES[params.micCharacter];
   const points: string[] = [];
   const w = 180;
-  const h = 42;
   const base = 24;
   for (let i = 0; i <= 32; i++) {
     const t = i / 32;
@@ -56,10 +55,10 @@ export function PresetGrid({
     <section className="mx-auto max-w-[1320px] px-5 py-10 sm:px-8 space-y-8">
       <div className="max-w-2xl space-y-2">
         <h1 className="font-display text-3xl font-semibold tracking-tight text-[#ECEEF0] text-balance">
-          Car Cabin &amp; Microphone Presets
+          Car Cabin &amp; Vibe Presets
         </h1>
         <p className="text-[15px] leading-relaxed text-[#9AA2AC]">
-          Every preset combines a distinct interior speaker resonance, glass reflection size, seat perspective, microphone capsule curve, and optional ambience bed. Select any preset to load it into the Studio and bake it into your Chrome extension download.
+          Every preset keeps perfectly balanced left/right stereo imaging while pairing warm cabin acoustics with rich rain, thunder, wiper, city, highway, coastal, or summer night atmospheres.
         </p>
       </div>
 
@@ -99,7 +98,6 @@ export function PresetGrid({
                   )}
                 </div>
 
-                {/* Frequency profile sparkline */}
                 <div className="rounded-lg bg-[#0F1215] px-3 py-2.5 border border-[#20242B]">
                   <svg viewBox="0 0 180 42" className="h-10 w-full overflow-visible" aria-hidden="true">
                     <line x1="0" y1="24" x2="180" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
@@ -118,7 +116,8 @@ export function PresetGrid({
 
               <div className="mt-6 flex items-center justify-between gap-3 border-t border-[#22262C] pt-4">
                 <div className="font-mono text-[11px] tabular-nums text-[#7C8590]">
-                  +{preset.params.bassBoost.toFixed(1)} dB · {SEAT_POSITIONS[preset.params.seatPosition].label} · {AMBIENCE_OPTIONS[preset.params.ambienceType].label}
+                  +{preset.params.bassBoost.toFixed(1)} dB · {AMBIENCE_OPTIONS[preset.params.ambienceType].shortLabel}
+                  {preset.params.thunderLevel > 0 ? ' + Thunder' : ''}
                 </div>
                 <button
                   type="button"

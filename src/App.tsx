@@ -1,4 +1,6 @@
 import {
+  CloudLightning,
+  CloudRain,
   Download,
   FileAudio,
   Mic,
@@ -15,10 +17,10 @@ import { DEMO_TRACKS, renderDemoTrack } from './audio/demoTracks';
 import { CarAudioEngine, renderCarWav } from './audio/dspEngine';
 import {
   AMBIENCE_OPTIONS,
+  AMBIENCE_ORDER,
   DEFAULT_PARAMS,
   DEFAULT_PRESETS,
   MIC_PROFILES,
-  SEAT_POSITIONS,
 } from './audio/presets';
 import type {
   AmbienceType,
@@ -27,7 +29,6 @@ import type {
   CarAudioParams,
   MicCharacter,
   PresetDefinition,
-  SeatPosition,
 } from './audio/types';
 import { ExtensionInspector } from './components/ExtensionInspector';
 import { InstallGuide } from './components/InstallGuide';
@@ -37,7 +38,7 @@ import { TopBar } from './components/TopBar';
 import { Visualizer } from './components/Visualizer';
 import { downloadExtensionZip } from './extension/generateExtension';
 
-const CUSTOM_PRESETS_KEY = 'cabinmic_custom_presets_v1';
+const CUSTOM_PRESETS_KEY = 'cabinmic_custom_presets_v2';
 
 function loadCustomPresets(): PresetDefinition[] {
   try {
@@ -53,7 +54,7 @@ function loadCustomPresets(): PresetDefinition[] {
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('studio');
   const [customPresets, setCustomPresets] = useState<PresetDefinition[]>(loadCustomPresets);
-  const [activePresetId, setActivePresetId] = useState<string>(DEFAULT_PRESETS[0].id);
+  const [activePresetId, setActivePresetId] = useState<string>(DEFAULT_PRESETS[1].id);
   const [params, setParams] = useState<CarAudioParams>(DEFAULT_PARAMS);
 
   // Audio playback state
@@ -62,6 +63,7 @@ export default function App() {
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [uploadedDuration, setUploadedDuration] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [isVibeSolo, setIsVibeSolo] = useState<boolean>(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState<boolean>(false);
   const [bypassed, setBypassed] = useState<boolean>(false);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -97,7 +99,6 @@ export default function App() {
     }, 3000);
   }, []);
 
-  // Persist custom presets to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(customPresets));
@@ -123,26 +124,23 @@ export default function App() {
     return { ctx: ctxRef.current, engine: engineRef.current };
   }, [params, bypassed]);
 
-  // Sync params to live DSP engine
   useEffect(() => {
     if (engineRef.current) {
       engineRef.current.applyParams(params);
     }
   }, [params]);
 
-  // Sync bypass state
   useEffect(() => {
     if (engineRef.current) {
       engineRef.current.setBypassed(bypassed);
     }
   }, [bypassed]);
 
-  // Sync ambience activity with playback
   useEffect(() => {
     if (engineRef.current) {
-      engineRef.current.setAmbienceActive(isPlaying);
+      engineRef.current.setAmbienceActive(isPlaying || isVibeSolo);
     }
-  }, [isPlaying]);
+  }, [isPlaying, isVibeSolo]);
 
   const stopAllSources = useCallback(() => {
     if (bufferSourceRef.current) {
@@ -166,10 +164,11 @@ export default function App() {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    setIsPlaying(false);
+    setIsVibeSolo(false);
     if (engineRef.current) {
       engineRef.current.setAmbienceActive(false);
     }
-    setIsPlaying(false);
   }, []);
 
   useEffect(() => {
@@ -185,6 +184,28 @@ export default function App() {
       }
     };
   }, [stopAllSources]);
+
+  const handleToggleVibeSolo = useCallback(() => {
+    setAudioError(null);
+    if (isVibeSolo && !isPlaying) {
+      setIsVibeSolo(false);
+      if (engineRef.current) engineRef.current.setAmbienceActive(false);
+      return;
+    }
+    if (params.ambienceType === 'none' && params.thunderLevel === 0) {
+      setActivePresetId('custom');
+      setParams((prev) => ({
+        ...prev,
+        ambienceType: 'thunderstorm',
+        ambienceLevel: 54,
+        thunderLevel: 52,
+      }));
+    }
+    const { engine } = ensureEngine();
+    setBypassed(false);
+    setIsVibeSolo(true);
+    engine.setAmbienceActive(true);
+  }, [ensureEngine, isVibeSolo, isPlaying, params.ambienceType, params.thunderLevel]);
 
   const startDemoTrack = useCallback(
     async (trackId: string) => {
@@ -332,7 +353,6 @@ export default function App() {
       setUploadedFileName(file.name);
       setUploadedDuration(decoded.duration);
       setSourceMode('file');
-      // Auto-start playback immediately after decoding
       const { engine } = ensureEngine();
       const src = ctx.createBufferSource();
       src.buffer = decoded;
@@ -370,6 +390,15 @@ export default function App() {
     setParams((prev) => ({ ...prev, [key]: value }));
   };
 
+  const handleSelectAmbience = (type: AmbienceType) => {
+    setActivePresetId('custom');
+    setParams((prev) => ({
+      ...prev,
+      ambienceType: type,
+      ambienceLevel: type === 'none' ? 0 : prev.ambienceLevel > 0 ? prev.ambienceLevel : 46,
+    }));
+  };
+
   const handleSelectPreset = (preset: PresetDefinition, jumpToStudio = false) => {
     setActivePresetId(preset.id);
     setParams({ ...preset.params });
@@ -378,9 +407,9 @@ export default function App() {
   };
 
   const handleResetParams = () => {
-    setActivePresetId(DEFAULT_PRESETS[0].id);
-    setParams({ ...DEFAULT_PRESETS[0].params });
-    showNotice('Reset to Sedan Commuter');
+    setActivePresetId(DEFAULT_PRESETS[1].id);
+    setParams({ ...DEFAULT_PRESETS[1].params });
+    showNotice('Reset to Rainy Night Parked');
   };
 
   const handleSaveCustomPreset = (e: React.FormEvent) => {
@@ -391,10 +420,10 @@ export default function App() {
     const newPreset: PresetDefinition = {
       id,
       name: trimmed,
-      subtitle: `${MIC_PROFILES[params.micCharacter].label} · ${SEAT_POSITIONS[params.seatPosition].label}`,
+      subtitle: `${MIC_PROFILES[params.micCharacter].shortLabel} · ${AMBIENCE_OPTIONS[params.ambienceType].shortLabel}`,
       vehicleClass: 'Custom Cabin',
       micSummary: MIC_PROFILES[params.micCharacter].shortLabel,
-      description: 'User-tuned car acoustics profile saved locally in your browser.',
+      description: 'User-tuned balanced stereo car acoustics profile saved locally in your browser.',
       params: { ...params },
       isCustom: true,
     };
@@ -408,8 +437,8 @@ export default function App() {
   const handleDeleteCustomPreset = (id: string) => {
     setCustomPresets((prev) => prev.filter((p) => p.id !== id));
     if (activePresetId === id) {
-      setActivePresetId(DEFAULT_PRESETS[0].id);
-      setParams({ ...DEFAULT_PRESETS[0].params });
+      setActivePresetId(DEFAULT_PRESETS[1].id);
+      setParams({ ...DEFAULT_PRESETS[1].params });
     }
   };
 
@@ -417,7 +446,7 @@ export default function App() {
     setIsDownloadingExt(true);
     try {
       await downloadExtensionZip(params, activePresetId, activePresetName);
-      showNotice(`Downloaded cabinmic-chrome-extension.zip (${activePresetName})`);
+      showNotice(`Downloaded cabinmic-chrome-extension.zip v1.2.0 (${activePresetName})`);
     } catch (err) {
       setAudioError(err instanceof Error ? err.message : 'Failed to build extension zip.');
     } finally {
@@ -437,7 +466,7 @@ export default function App() {
       let fileBase = 'cabinmic-recording';
       if (sourceMode === 'file' && uploadedBufferRef.current) {
         buffer = uploadedBufferRef.current;
-        fileBase = (uploadedFileName || 'audio').replace(/\.[^.]+$/, '') + '-car-mic';
+        fileBase = (uploadedFileName || 'audio').replace(/\.[^.]+$/, '') + '-car-vibe';
       } else {
         const sr = ctxRef.current?.sampleRate || 44100;
         buffer = demoBuffersRef.current.get(selectedDemoId);
@@ -445,7 +474,7 @@ export default function App() {
           buffer = await renderDemoTrack(selectedDemoId, sr);
           demoBuffersRef.current.set(selectedDemoId, buffer);
         }
-        fileBase = `${selectedDemoId}-car-mic`;
+        fileBase = `${selectedDemoId}-car-vibe`;
       }
       const wavBlob = await renderCarWav(buffer, params);
       const url = URL.createObjectURL(wavBlob);
@@ -504,7 +533,6 @@ export default function App() {
         ))}
       </div>
 
-      {/* Transient confirmation toast */}
       {notice && (
         <div
           role="status"
@@ -517,7 +545,7 @@ export default function App() {
       <main className="flex-1">
         {activeView === 'studio' && (
           <div className="mx-auto max-w-[1320px] px-5 pb-16 pt-6 sm:px-8 space-y-8">
-            {/* Atmospheric Compact Hero Banner */}
+            {/* Hero Banner */}
             <section className="relative overflow-hidden rounded-xl border border-[#242830] bg-[#14171B]">
               {!heroImgFailed && (
                 <img
@@ -528,18 +556,16 @@ export default function App() {
                   className="absolute inset-0 h-full w-full object-cover object-center opacity-50"
                 />
               )}
-              <div
-                className="relative z-10 bg-gradient-to-r from-[#0E1012]/95 via-[#0E1012]/80 to-[#0E1012]/35 px-6 py-8 sm:px-9 sm:py-10"
-              >
+              <div className="relative z-10 bg-gradient-to-r from-[#0E1012]/95 via-[#0E1012]/80 to-[#0E1012]/35 px-6 py-8 sm:px-9 sm:py-10">
                 <div className="max-w-2xl space-y-3">
                   <p className="text-xs font-medium text-[#E59A38]">
-                    Chrome Extension Builder &amp; Live Audio Lab
+                    Chrome Extension Builder · Balanced Stereo &amp; Live Ambience
                   </p>
                   <h1 className="font-display text-3xl font-semibold tracking-tight text-[#ECEEF0] sm:text-[40px] sm:leading-[1.08] text-balance">
-                    Make browser audio sound recorded inside a car.
+                    Turn any tab into a late-night car ride.
                   </h1>
                   <p className="max-w-xl text-[15px] leading-relaxed text-[#C2C8D0]">
-                    Models real car door speakers, cabin bass resonance, windshield reflections, and microphone AGC pumping. Tune your sound below, then download the ready-to-load Manifest V3 extension.
+                    Warm, evenly balanced stereo car acoustics wrapped in soft rain, rolling distant thunder, windshield wipers, wet city streets, coastal waves, or summer night crickets.
                   </p>
                   <div className="flex flex-wrap items-center gap-3 pt-2">
                     <button
@@ -565,17 +591,22 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveView('code')}
-                      className="rounded-lg border border-[#383F49] bg-[#14171B]/80 px-4 py-2 text-sm font-medium text-[#ECEEF0] transition-colors hover:bg-[#1E232A] whitespace-nowrap"
+                      onClick={handleToggleVibeSolo}
+                      className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                        isVibeSolo && !isPlaying
+                          ? 'border-[#E59A38] bg-[#E59A38]/15 text-[#FCE7C3]'
+                          : 'border-[#383F49] bg-[#14171B]/80 text-[#ECEEF0] hover:bg-[#1E232A]'
+                      }`}
                     >
-                      Inspect Extension Code
+                      <CloudRain className="h-4 w-4" aria-hidden="true" />
+                      <span>{isVibeSolo && !isPlaying ? 'Stop Rain & Vibe' : 'Preview Vibe Alone'}</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveView('guide')}
+                      onClick={() => setActiveView('code')}
                       className="px-2 py-2 text-sm font-medium text-[#C2C8D0] underline-offset-4 hover:text-[#ECEEF0] hover:underline whitespace-nowrap"
                     >
-                      How to install
+                      Inspect code
                     </button>
                   </div>
                 </div>
@@ -584,10 +615,9 @@ export default function App() {
 
             {/* Primary Studio Split */}
             <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-12">
-              {/* LEFT: Source Deck + Transport + Visualizer + Quick Presets */}
+              {/* LEFT: Source Deck + Transport + Visualizer + Background Vibe Mixer */}
               <div className="space-y-6 lg:col-span-7">
                 <section className="rounded-xl border border-[#242830] bg-[#14171B] p-5 sm:p-6 space-y-6">
-                  {/* Source mode segmented control */}
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <h2 className="font-display text-lg font-semibold text-[#ECEEF0]">
                       Audio Source
@@ -621,7 +651,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Mode-specific controls */}
                   {sourceMode === 'demo' && (
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {DEMO_TRACKS.map((track) => {
@@ -660,8 +689,8 @@ export default function App() {
                         </p>
                         <p className="text-xs text-[#8C95A0]">
                           {uploadedDuration
-                            ? `Loaded locally · ${formatTime(uploadedDuration)} · processed right in your browser`
-                            : 'Supports MP3, WAV, OGG, M4A, or FLAC. Never leaves your computer.'}
+                            ? `Loaded locally · ${formatTime(uploadedDuration)} · balanced stereo processing`
+                            : 'Supports MP3, WAV, OGG, M4A, or FLAC. Processed locally in your browser.'}
                         </p>
                       </div>
                       <input
@@ -686,7 +715,7 @@ export default function App() {
                     <div className="rounded-lg border border-[#242830] bg-[#111417] p-4 text-sm text-[#9AA2AC] space-y-1.5">
                       <p className="font-medium text-[#ECEEF0]">Preview another Chrome tab live</p>
                       <p className="text-xs leading-relaxed">
-                        Click <span className="text-[#ECEEF0]">Capture Tab Audio</span> below, select a tab playing YouTube or Spotify, and make sure <span className="text-[#ECEEF0]">Also share tab audio</span> is checked. When you are happy with the sound, download the extension for one-click toolbar activation.
+                        Click <span className="text-[#ECEEF0]">Capture Tab Audio</span> below, pick a tab playing YouTube or Spotify, and check <span className="text-[#ECEEF0]">Also share tab audio</span>. Download the extension for one-click toolbar activation.
                       </p>
                     </div>
                   )}
@@ -695,7 +724,7 @@ export default function App() {
                     <div className="rounded-lg border border-[#242830] bg-[#111417] p-4 text-sm text-[#9AA2AC] space-y-1.5">
                       <p className="font-medium text-[#ECEEF0]">Speak through the car cabin</p>
                       <p className="text-xs leading-relaxed">
-                        Put on headphones first to avoid speaker feedback, then click <span className="text-[#ECEEF0]">Start Live Mic</span> to hear your voice played through car speakers and recorded back inside the cabin.
+                        Put on headphones first to avoid feedback, then click <span className="text-[#ECEEF0]">Start Live Mic</span> to hear your voice blended cleanly with the cabin acoustics and rain/thunder vibe.
                       </p>
                     </div>
                   )}
@@ -709,7 +738,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Transport & A/B Bypass Row */}
+                  {/* Transport & A/B Bypass */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#22262C] pt-5">
                     <div className="flex flex-wrap items-center gap-2.5">
                       <button
@@ -743,7 +772,6 @@ export default function App() {
                         )}
                       </button>
 
-                      {/* Instant A/B Bypass */}
                       <div className="inline-flex items-center rounded-lg border border-[#282D34] bg-[#0F1215] p-1">
                         <button
                           type="button"
@@ -781,26 +809,125 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Spectrum Visualizer */}
                   <div className="border-t border-[#22262C] pt-5">
                     <Visualizer
                       engine={engineRef.current}
-                      isPlaying={isPlaying}
+                      isPlaying={isPlaying || isVibeSolo}
                       bypassed={bypassed}
                       params={params}
                     />
                   </div>
                 </section>
 
-                {/* Quick Preset Bar */}
+                {/* Dedicated Creative Vibe & Atmosphere Mixer */}
+                <section className="rounded-xl border border-[#242830] bg-[#14171B] p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg font-semibold text-[#ECEEF0]">
+                        Background Vibe &amp; Ambience
+                      </h2>
+                      <p className="text-xs text-[#8C95A0]">
+                        Layer atmospheric soundscapes around your balanced stereo music — or preview them solo.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleVibeSolo}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                        isVibeSolo && !isPlaying
+                          ? 'border-[#E59A38] bg-[#E59A38] text-[#0E1012]'
+                          : 'border-[#2E343E] bg-[#191D23] text-[#ECEEF0] hover:bg-[#232830]'
+                      }`}
+                    >
+                      {isVibeSolo && !isPlaying ? (
+                        <>
+                          <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                          <span>Stop Vibe</span>
+                        </>
+                      ) : (
+                        <>
+                          <CloudLightning className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Listen Solo</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {AMBIENCE_ORDER.map((key) => {
+                      const opt = AMBIENCE_OPTIONS[key];
+                      const active = params.ambienceType === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => handleSelectAmbience(key)}
+                          className={`flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                            active
+                              ? 'border-[#E59A38] bg-[#1C1F24]'
+                              : 'border-[#23272E] bg-[#111417] hover:border-[#3A414D]'
+                          }`}
+                        >
+                          <span className="text-xs font-semibold text-[#ECEEF0]">
+                            {opt.label}
+                          </span>
+                          <span className="mt-0.5 text-[11px] leading-tight text-[#848D99]">
+                            {key === 'none'
+                              ? 'Silent cabin'
+                              : key === 'rain'
+                                ? 'Roof & glass drops'
+                                : key === 'thunderstorm'
+                                  ? 'Heavy rain + boom'
+                                  : key === 'wipers'
+                                    ? 'Soft wiper sweeps'
+                                    : key === 'city-rain'
+                                      ? 'Wet street traffic'
+                                      : key === 'highway'
+                                        ? 'Road hum & wind'
+                                        : key === 'coastal'
+                                          ? 'Ocean surf waves'
+                                          : key === 'summer-night'
+                                            ? 'Distant crickets'
+                                            : 'Calm vent cushion'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-5 border-t border-[#22262C] pt-4 sm:grid-cols-2">
+                    <SliderControl
+                      id="ambienceLevel"
+                      label="Vibe Scene Level"
+                      value={params.ambienceLevel}
+                      min={0}
+                      max={100}
+                      displayValue={`${Math.round(params.ambienceLevel)}%`}
+                      hint={AMBIENCE_OPTIONS[params.ambienceType].description}
+                      onChange={(v) => updateParam('ambienceLevel', v)}
+                    />
+                    <SliderControl
+                      id="thunderLevel"
+                      label="Distant Thunder Layer"
+                      value={params.thunderLevel}
+                      min={0}
+                      max={100}
+                      displayValue={`${Math.round(params.thunderLevel)}%`}
+                      hint="Adds rolling stereo thunder swells on top of any ambience scene."
+                      onChange={(v) => updateParam('thunderLevel', v)}
+                    />
+                  </div>
+                </section>
+
+                {/* Quick Presets */}
                 <section className="rounded-xl border border-[#242830] bg-[#14171B] p-5 sm:p-6 space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <h2 className="font-display text-base font-semibold text-[#ECEEF0]">
-                        Cabin Presets
+                        Quick Cabin Presets
                       </h2>
                       <p className="text-xs text-[#8C95A0]">
-                        Switch vehicles and microphone setups instantly — your active selection becomes the extension default.
+                        Your selected preset is baked straight into the Chrome extension download.
                       </p>
                     </div>
                     <button
@@ -812,7 +939,7 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-4">
                     {allPresets.map((preset) => {
                       const active = activePresetId === preset.id;
                       return (
@@ -826,7 +953,7 @@ export default function App() {
                               : 'border-[#23272E] bg-[#111417] hover:border-[#3A414D]'
                           }`}
                         >
-                          <span className="text-sm font-medium text-[#ECEEF0] truncate w-full">
+                          <span className="text-xs font-semibold text-[#ECEEF0] truncate w-full">
                             {preset.name}
                           </span>
                           <span className="mt-0.5 text-[11px] text-[#8C95A0] truncate w-full">
@@ -839,7 +966,7 @@ export default function App() {
                 </section>
               </div>
 
-              {/* RIGHT: Tactile DSP Console */}
+              {/* RIGHT: Clean Balanced Stereo DSP Console */}
               <aside className="rounded-xl border border-[#242830] bg-[#14171B] p-5 sm:p-6 lg:col-span-5 space-y-6">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-0.5 min-w-0">
@@ -847,7 +974,7 @@ export default function App() {
                       Acoustic Controls
                     </h2>
                     <p className="text-xs text-[#8C95A0] truncate">
-                      Active profile: <span className="text-[#E59A38] font-medium">{activePresetName}</span>
+                      Active: <span className="text-[#E59A38] font-medium">{activePresetName}</span> · Balanced L/R Stereo
                     </p>
                   </div>
 
@@ -878,7 +1005,7 @@ export default function App() {
                       type="text"
                       value={savingPresetName}
                       onChange={(e) => setSavingPresetName(e.target.value)}
-                      placeholder="Name this car preset (e.g. Honda Civic)"
+                      placeholder="Name this vibe (e.g. Late Rain Civic)"
                       className="flex-1 min-w-0 rounded-md border border-[#343B46] bg-[#0F1215] px-3 py-1.5 text-xs text-[#ECEEF0] placeholder:text-[#68717C] focus:border-[#E59A38] focus:outline-none"
                       autoFocus
                     />
@@ -918,7 +1045,7 @@ export default function App() {
                   />
                   <SliderControl
                     id="cabinBoxiness"
-                    label="Door Panel Boxiness"
+                    label="Door Panel Warmth"
                     value={params.cabinBoxiness}
                     min={0}
                     max={100}
@@ -927,7 +1054,7 @@ export default function App() {
                   />
                   <SliderControl
                     id="speakerDrive"
-                    label="Cone Drive & Trim Rattle"
+                    label="Cone Warmth & Soft Buzz"
                     value={params.speakerDrive}
                     min={0}
                     max={100}
@@ -938,7 +1065,7 @@ export default function App() {
                     id="speakerCutoff"
                     label="Speaker Treble Roll-off"
                     value={params.speakerCutoff}
-                    min={4000}
+                    min={6000}
                     max={16000}
                     step={100}
                     displayValue={`${(params.speakerCutoff / 1000).toFixed(1)} kHz`}
@@ -946,27 +1073,11 @@ export default function App() {
                   />
                 </div>
 
-                {/* Stage 2: Cabin Space & Seat */}
+                {/* Stage 2: Cabin Space */}
                 <div className="space-y-4 border-t border-[#22262C] pt-5">
                   <h3 className="text-xs font-semibold text-[#9AA2AC]">
-                    Interior &amp; Seat Position
+                    Cabin Space (Symmetrical Stereo)
                   </h3>
-                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#0F1215] p-1 border border-[#22262C]">
-                    {(Object.keys(SEAT_POSITIONS) as SeatPosition[]).map((seat) => (
-                      <button
-                        key={seat}
-                        type="button"
-                        onClick={() => updateParam('seatPosition', seat)}
-                        className={`rounded-md py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                          params.seatPosition === seat
-                            ? 'bg-[#232831] text-[#E59A38]'
-                            : 'text-[#8C95A0] hover:text-[#ECEEF0]'
-                        }`}
-                      >
-                        {SEAT_POSITIONS[seat].label}
-                      </button>
-                    ))}
-                  </div>
                   <SliderControl
                     id="cabinSize"
                     label="Cabin Size & Glass Reflections"
@@ -983,16 +1094,17 @@ export default function App() {
                     min={0}
                     max={100}
                     displayValue={`${Math.round(params.cabinBleed)}%`}
+                    hint="Evenly blends left and right reflections with equal volume on both sides."
                     onChange={(v) => updateParam('cabinBleed', v)}
                   />
                 </div>
 
-                {/* Stage 3: Microphone Recording */}
+                {/* Stage 3: Microphone Capture */}
                 <div className="space-y-4 border-t border-[#22262C] pt-5">
                   <h3 className="text-xs font-semibold text-[#9AA2AC]">
-                    Microphone Capture &amp; Ambience
+                    Microphone Character
                   </h3>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {(Object.keys(MIC_PROFILES) as MicCharacter[]).map((micKey) => {
                       const active = params.micCharacter === micKey;
                       return (
@@ -1000,57 +1112,29 @@ export default function App() {
                           key={micKey}
                           type="button"
                           onClick={() => updateParam('micCharacter', micKey)}
-                          className={`rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                          className={`rounded-md border px-2.5 py-2 text-center text-xs font-medium transition-colors whitespace-nowrap ${
                             active
                               ? 'border-[#E59A38] bg-[#1C1F24] text-[#FCE7C3]'
                               : 'border-[#23272E] bg-[#111417] text-[#9AA2AC] hover:text-[#ECEEF0] hover:border-[#363D47]'
                           }`}
                         >
-                          {MIC_PROFILES[micKey].label}
+                          {MIC_PROFILES[micKey].shortLabel}
                         </button>
                       );
                     })}
                   </div>
+                  <p className="text-[11px] leading-snug text-[#78828E]">
+                    {MIC_PROFILES[params.micCharacter].description}
+                  </p>
                   <SliderControl
                     id="micCompression"
-                    label="Mic AGC Pumping"
+                    label="Mic AGC Breathing"
                     value={params.micCompression}
                     min={0}
                     max={100}
                     displayValue={`${Math.round(params.micCompression)}%`}
-                    hint="Higher values let loud bass kicks briefly duck the rest of the mix like a phone mic."
+                    hint="Subtle natural ducking when loud bass kicks hit the cabin."
                     onChange={(v) => updateParam('micCompression', v)}
-                  />
-
-                  <div className="space-y-2 pt-1">
-                    <span className="text-[13px] font-medium text-[#DDE1E6] block">
-                      Cabin Ambience Bed
-                    </span>
-                    <div className="grid grid-cols-4 gap-1 rounded-lg bg-[#0F1215] p-1 border border-[#22262C]">
-                      {(Object.keys(AMBIENCE_OPTIONS) as AmbienceType[]).map((amb) => (
-                        <button
-                          key={amb}
-                          type="button"
-                          onClick={() => updateParam('ambienceType', amb)}
-                          className={`rounded-md py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                            params.ambienceType === amb
-                              ? 'bg-[#232831] text-[#E59A38]'
-                              : 'text-[#8C95A0] hover:text-[#ECEEF0]'
-                          }`}
-                        >
-                          {AMBIENCE_OPTIONS[amb].label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <SliderControl
-                    id="ambienceLevel"
-                    label="Ambience Level"
-                    value={params.ambienceLevel}
-                    min={0}
-                    max={100}
-                    displayValue={`${Math.round(params.ambienceLevel)}%`}
-                    onChange={(v) => updateParam('ambienceLevel', v)}
                   />
                 </div>
 
@@ -1113,7 +1197,7 @@ export default function App() {
 
       <footer className="border-t border-[#1E2228] py-6">
         <div className="mx-auto flex max-w-[1320px] flex-col items-start justify-between gap-3 px-5 text-xs text-[#68717C] sm:flex-row sm:items-center sm:px-8">
-          <span>CabinMic · Car speaker &amp; cabin microphone audio engine for Chrome (Manifest V3)</span>
+          <span>CabinMic · Balanced stereo car audio &amp; ambience extension for Chrome (v1.2.0)</span>
           <div className="flex items-center gap-5">
             <button type="button" onClick={() => setActiveView('studio')} className="hover:text-[#ECEEF0]">
               Studio

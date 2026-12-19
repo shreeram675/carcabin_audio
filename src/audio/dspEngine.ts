@@ -1,30 +1,21 @@
-import { MIC_PROFILES, SEAT_POSITIONS } from './presets';
+import { ambienceGainFor, createAmbienceBuffer, createThunderBuffer, thunderGainFor } from './ambience';
+import { MIC_PROFILES } from './presets';
 import type { AmbienceType, CarAudioParams } from './types';
 
-/**
- * Clean, subtle speaker cone saturation curve.
- * Calibrated so low/mid drive stays virtually transparent with warm 2nd/3rd
- * harmonics instead of fuzz distortion.
- */
 function makeSpeakerCurve(driveNormalized: number): Float32Array<ArrayBuffer> {
   const samples = 2048;
   const buffer = new ArrayBuffer(samples * 4);
   const curve = new Float32Array(buffer);
-  // Much gentler gain slope: 1.0 (pure linear) up to ~2.8 (pushed factory woofer)
   const k = 1.0 + driveNormalized * 1.85;
   const norm = Math.tanh(k);
   for (let i = 0; i < samples; i++) {
     const x = (i * 2) / samples - 1;
-    // Tiny voice-coil excursion asymmetry only noticeable on strong transients
     const asym = x >= 0 ? x : x * (1 - driveNormalized * 0.045);
     curve[i] = Math.tanh(asym * k) / norm;
   }
   return curve;
 }
 
-/**
- * Subtle sympathetic door-trim buzz shaper fed strictly by low-passed kick/sub energy.
- */
 function makeRattleCurve(amount: number): Float32Array<ArrayBuffer> {
   const samples = 1024;
   const buffer = new ArrayBuffer(samples * 4);
@@ -39,22 +30,12 @@ function makeRattleCurve(amount: number): Float32Array<ArrayBuffer> {
 }
 
 /**
- * Generates a physically plausible, smooth car-cabin impulse response.
- *
- * Key difference from naive discrete-spike IRs:
- * Real windshield/door/roof reflections are slightly diffused pulses (0.4–1.8 ms
- * Gaussian packets), not single-sample clicks (which cause metallic ringing).
- * Combined with frequency-dependent damping (fabric seats & headliner absorb
- * highs rapidly while glass keeps crisp air early), this creates an unmistakable
- * small-enclosure car interior acoustic space.
+ * Generates a balanced, symmetrical stereo car-cabin impulse response.
+ * Left and right reflections share identical RMS energy so neither ear is louder.
  */
-export function createCarImpulseResponse(
-  ctx: BaseAudioContext,
-  cabinSize: number,
-  seatReverbScale: number
-): AudioBuffer {
+export function createCarImpulseResponse(ctx: BaseAudioContext, cabinSize: number): AudioBuffer {
   const sizeNorm = Math.max(0, Math.min(1, cabinSize / 100));
-  const duration = Math.min(0.38, (0.11 + sizeNorm * 0.17) * seatReverbScale);
+  const duration = Math.min(0.38, 0.115 + sizeNorm * 0.18);
   const sampleRate = ctx.sampleRate;
   const length = Math.max(512, Math.floor(sampleRate * duration));
   const impulse = ctx.createBuffer(2, length, sampleRate);
@@ -68,184 +49,71 @@ export function createCarImpulseResponse(
   const left = impulse.getChannelData(0);
   const right = impulse.getChannelData(1);
 
-  // Smooth Gaussian-windowed early reflection packets modeled on cabin geometry
-  // [delayMs, ampL, ampR, spreadMs]
-  const reflections: Array<[number, number, number, number]> = [
-    [2.8, 0.56, 0.34, 0.45],   // Nearest door glass / A-pillar
-    [4.4, 0.38, 0.54, 0.55],   // Windshield angled slap
-    [6.7, 0.42, 0.36, 0.65],   // Roof liner overhead
-    [9.2, 0.32, 0.40, 0.72],   // Dashboard & console bounce
-    [12.4, 0.28, 0.24, 0.85],  // Opposite side glass
-    [16.1, 0.22, 0.26, 0.95],  // B-pillar / headrest
-    [21.4, 0.18, 0.17, 1.15],  // Rear windshield
-    [27.8, 0.14, 0.15, 1.35],  // Rear parcel shelf / hatch
-    [35.2, 0.11, 0.10, 1.50],  // Secondary diffuse bounce
-    [44.0, 0.08, 0.08, 1.75],
+  // Symmetrical interior reflection timings with subtle stereo decorrelation (equal energy L/R)
+  const reflections: Array<[number, number, number]> = [
+    [2.8, 0.48, 0.45],
+    [4.4, 0.46, 0.55],
+    [6.7, 0.39, 0.65],
+    [9.2, 0.36, 0.72],
+    [12.4, 0.26, 0.85],
+    [16.1, 0.24, 0.95],
+    [21.4, 0.18, 1.15],
+    [27.8, 0.14, 1.35],
+    [35.2, 0.11, 1.5],
+    [44.0, 0.08, 1.75],
   ];
 
   const scale = 0.78 + sizeNorm * 0.58;
-
-  for (const [ms, ampL, ampR, spreadMs] of reflections) {
-    const centerL = (ms * scale * sampleRate) / 1000;
-    const centerR = ((ms * scale + 0.42 + rand() * 0.35) * sampleRate) / 1000;
+  for (const [ms, amp, spreadMs] of reflections) {
+    const center = (ms * scale * sampleRate) / 1000;
     const sigma = Math.max(4, (spreadMs * sampleRate) / 1000);
     const radius = Math.ceil(sigma * 2.5);
     const signR = rand() > 0.45 ? 1 : -1;
 
     for (let offset = -radius; offset <= radius; offset++) {
       const g = Math.exp(-(offset * offset) / (2 * sigma * sigma));
-      // Modulate very slightly with micro-noise so it reads as diffused glass/trim, not a buzz
-      const microL = 0.65 + 0.35 * (rand() * 2 - 1);
-      const microR = 0.65 + 0.35 * (rand() * 2 - 1);
-      const iL = Math.floor(centerL + offset);
-      const iR = Math.floor(centerR + offset);
-      if (iL >= 0 && iL < length) left[iL] += ampL * g * microL * 0.18;
-      if (iR >= 0 && iR < length) right[iR] += ampR * g * microR * 0.18 * signR;
+      const idx = Math.floor(center + offset);
+      if (idx >= 0 && idx < length) {
+        const mL = 0.65 + 0.35 * (rand() * 2 - 1);
+        const mR = 0.65 + 0.35 * (rand() * 2 - 1);
+        left[idx] += amp * g * mL * 0.18;
+        right[idx] += amp * g * mR * 0.18 * signR;
+      }
     }
   }
 
-  // Dense diffuse interior tail with progressive high-frequency upholstery absorption
   const preDelaySamples = Math.floor(sampleRate * 0.004);
-  let lpL1 = 0, lpR1 = 0;
-  let lpL2 = 0, lpR2 = 0;
+  let lpL1 = 0, lpR1 = 0, lpL2 = 0, lpR2 = 0;
   for (let i = preDelaySamples; i < length; i++) {
     const t = (i - preDelaySamples) / (length - preDelaySamples);
-    // Fast initial drop followed by soft plush interior decay
     const env = Math.pow(1 - t, 2.2) * Math.exp(-t * 4.2);
-    // Progressive damping: highs die faster than low-mids (seats + carpet + headliner)
     const coeff = Math.max(0.055, 0.36 * (1 - t * 0.78));
-    const nL = rand() * 2 - 1;
-    const nR = rand() * 2 - 1;
-    lpL1 += coeff * (nL - lpL1);
+    lpL1 += coeff * ((rand() * 2 - 1) - lpL1);
     lpL2 += coeff * 0.75 * (lpL1 - lpL2);
-    lpR1 += coeff * (nR - lpR1);
+    lpR1 += coeff * ((rand() * 2 - 1) - lpR1);
     lpR2 += coeff * 0.75 * (lpR1 - lpR2);
     left[i] += lpL2 * env * 0.28;
     right[i] += lpR2 * env * 0.28;
   }
 
-  // Tiny fade-in on very first samples to avoid phase click + remove DC offset
-  let meanL = 0, meanR = 0;
-  for (let i = 0; i < length; i++) {
-    meanL += left[i];
-    meanR += right[i];
-  }
-  meanL /= length;
-  meanR /= length;
-
-  // Compute RMS-balanced normalization so changing cabinSize never shifts loudness drastically
-  let energy = 0;
-  for (let i = 0; i < length; i++) {
-    left[i] -= meanL;
-    right[i] -= meanR;
-    energy += left[i] * left[i] + right[i] * right[i];
-  }
-  const rms = Math.sqrt(energy / (length * 2));
-  const targetRms = 0.088;
-  const gain = rms > 0 ? Math.min(2.6, targetRms / rms) : 1;
-
-  for (let i = 0; i < length; i++) {
-    left[i] *= gain;
-    right[i] *= gain;
-  }
+  // Normalize L and R independently to identical RMS energy for dead-center balance
+  const normalizeChannel = (data: Float32Array) => {
+    let mean = 0;
+    for (let i = 0; i < data.length; i++) mean += data[i];
+    mean /= data.length;
+    let energy = 0;
+    for (let i = 0; i < data.length; i++) {
+      data[i] -= mean;
+      energy += data[i] * data[i];
+    }
+    const rms = Math.sqrt(energy / data.length);
+    const gain = rms > 0 ? Math.min(2.6, 0.088 / rms) : 1;
+    for (let i = 0; i < data.length; i++) data[i] *= gain;
+  };
+  normalizeChannel(left);
+  normalizeChannel(right);
 
   return impulse;
-}
-
-/**
- * Generates realistic, non-fatiguing seamless stereo ambience loops.
- * Zero harsh pure sine tones — uses multi-stage filtered brown/pink air noise.
- */
-export function createAmbienceBuffer(ctx: BaseAudioContext, type: AmbienceType): AudioBuffer | null {
-  if (type === 'none') return null;
-
-  const sampleRate = ctx.sampleRate;
-  const duration = 5;
-  const length = sampleRate * duration;
-  const buffer = ctx.createBuffer(2, length, sampleRate);
-
-  let seed = type === 'rain' ? 19921 : type === 'highway' ? 44171 : 72133;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  for (let ch = 0; ch < 2; ch++) {
-    const data = buffer.getChannelData(ch);
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-    let lp1 = 0, lp2 = 0, bp = 0;
-
-    for (let i = 0; i < length; i++) {
-      const t = i / sampleRate;
-      const white = rand() * 2 - 1;
-      b0 = 0.99886 * b0 + white * 0.0555179;
-      b1 = 0.99332 * b1 + white * 0.0750759;
-      b2 = 0.96900 * b2 + white * 0.1538520;
-      b3 = 0.86650 * b3 + white * 0.3104856;
-      b4 = 0.55000 * b4 + white * 0.5329522;
-      b5 = -0.7616 * b5 - white * 0.0168980;
-      const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055;
-      b6 = white * 0.115926;
-
-      if (type === 'parked') {
-        // Ultra-soft HVAC blower cushion + faint damped engine body rumble (no pure sine whine!)
-        lp1 += 0.022 * (pink - lp1);
-        lp2 += 0.08 * (pink - lp2);
-        const breath = 0.92 + 0.08 * Math.sin(2 * Math.PI * 0.2 * t + ch * 1.1);
-        data[i] = (lp1 * 1.35 + (lp2 - lp1) * 0.32) * breath;
-      } else if (type === 'highway') {
-        // Warm low tire rumble + subtle A-pillar wind hush
-        const mod = 0.86 + 0.14 * Math.sin(2 * Math.PI * 0.2 * t + ch * 0.9);
-        lp1 += 0.05 * (pink - lp1);
-        bp += 0.008 * (lp1 - bp);
-        const road = (lp1 - bp) * 1.85 * mod;
-        lp2 += 0.24 * (pink - lp2);
-        const wind = lp2 * 0.14 * (0.85 + 0.15 * Math.sin(2 * Math.PI * 0.6 * t + ch));
-        data[i] = road + wind;
-      } else if (type === 'rain') {
-        // Plush muffled rain wash through roof liner & glass
-        lp1 += 0.11 * (pink - lp1);
-        data[i] = lp1 * 0.88;
-      }
-    }
-
-    if (type === 'rain') {
-      // Softly filtered droplet patters (no sharp harsh chirps)
-      const dropCount = 130;
-      for (let d = 0; d < dropCount; d++) {
-        const start = Math.floor(rand() * (length - 1200));
-        const amp = 0.015 + rand() * 0.045;
-        const dropFreq = 580 + rand() * 1450;
-        const dropLen = Math.floor(180 + rand() * 440);
-        for (let j = 0; j < dropLen; j++) {
-          const idx = start + j;
-          if (idx >= length) break;
-          const env = Math.sin((Math.PI * Math.min(j, 30)) / 60) * Math.exp(-j / (dropLen * 0.28));
-          data[idx] += Math.sin((2 * Math.PI * dropFreq * j) / sampleRate) * env * amp;
-        }
-      }
-    }
-
-    // Equal-power seamless loop crossfade
-    const fadeLen = Math.floor(sampleRate * 0.15);
-    for (let i = 0; i < fadeLen; i++) {
-      const a = i / fadeLen;
-      const tailIdx = length - fadeLen + i;
-      data[i] = data[i] * Math.sin(a * Math.PI * 0.5) + data[tailIdx] * Math.cos(a * Math.PI * 0.5);
-    }
-  }
-
-  return buffer;
-}
-
-/**
- * Shared loudness-calibrated ambience scaling (much quieter & more authentic than v1).
- */
-function ambienceGainFor(type: AmbienceType, level: number): number {
-  const norm = Math.max(0, Math.min(1, level / 100));
-  if (type === 'rain') return norm * norm * 0.18 + norm * 0.05;
-  if (type === 'highway') return norm * norm * 0.14 + norm * 0.04;
-  return norm * norm * 0.09 + norm * 0.025; // parked idle hum stays subtle
 }
 
 export class CarAudioEngine {
@@ -257,8 +125,6 @@ export class CarAudioEngine {
 
   private dryGain: GainNode;
   private wetMixGain: GainNode;
-
-  // Stage 0: Headroom pad so speaker EQ & IR never cause harsh digital clipping
   private wetTrim: GainNode;
 
   // Stage 1: Speaker & Cabin EQ
@@ -275,15 +141,13 @@ export class CarAudioEngine {
   private speakerSum: GainNode;
   private speakerLPF: BiquadFilterNode;
 
-  // Stage 2: Seat Perspective & Stereo Crossfeed
+  // Stage 2: Perfectly Symmetrical Stereo Cabin Crossfeed
   private splitter: ChannelSplitterNode;
   private merger: ChannelMergerNode;
-  private delayL: DelayNode;
-  private delayR: DelayNode;
-  private gainLL: GainNode;
-  private gainLR: GainNode;
-  private gainRL: GainNode;
-  private gainRR: GainNode;
+  private gainDirectL: GainNode;
+  private gainDirectR: GainNode;
+  private gainCrossLR: GainNode;
+  private gainCrossRL: GainNode;
 
   // Stage 3: Cabin Impulse Response
   private convolver: ConvolverNode;
@@ -307,11 +171,16 @@ export class CarAudioEngine {
   private micComp: DynamicsCompressorNode;
   private micMakeup: GainNode;
 
-  // Stage 5: Ambience Bed
+  // Stage 5: Dual Ambience Scene + Independent Rolling Thunder Layer
   private ambienceGain: GainNode;
   private ambienceSource: AudioBufferSourceNode | null = null;
   private ambienceCache = new Map<AmbienceType, AudioBuffer | null>();
   private currentAmbienceType: AmbienceType = 'none';
+
+  private thunderGain: GainNode;
+  private thunderSource: AudioBufferSourceNode | null = null;
+  private thunderBuffer: AudioBuffer | null = null;
+
   private ambienceActive = false;
 
   // Master transparent safety limiter
@@ -319,7 +188,6 @@ export class CarAudioEngine {
   private masterGain: GainNode;
 
   private lastCabinSize = -1;
-  private lastSeat = '';
   private lastDrive = -1;
   private bypassed = false;
   private params: CarAudioParams;
@@ -342,7 +210,6 @@ export class CarAudioEngine {
     this.dryGain = ctx.createGain();
     this.wetMixGain = ctx.createGain();
 
-    // Give wet DSP chain ~4.5 dB internal headroom so filters/saturation never grit up
     this.wetTrim = ctx.createGain();
     this.wetTrim.gain.value = 0.6;
 
@@ -356,21 +223,18 @@ export class CarAudioEngine {
 
     this.bassPeak = ctx.createBiquadFilter();
     this.bassPeak.type = 'peaking';
-    this.bassPeak.Q.value = 1.15; // broader, smoother sealed-cabin gain bump
+    this.bassPeak.Q.value = 1.15;
 
-    // Realistic door-panel mid-bass bump (gentler, lower Q)
     this.doorWarmth = ctx.createBiquadFilter();
     this.doorWarmth.type = 'peaking';
     this.doorWarmth.frequency.value = 215;
     this.doorWarmth.Q.value = 1.1;
 
-    // Subtle off-axis woofer-to-tweeter crossover scoop around 2.1–2.8 kHz (keeps mids natural)
     this.crossoverDip = ctx.createBiquadFilter();
     this.crossoverDip.type = 'peaking';
     this.crossoverDip.frequency.value = 460;
     this.crossoverDip.Q.value = 0.9;
 
-    // Slight glass/dash forward presence
     this.dashResonance = ctx.createBiquadFilter();
     this.dashResonance.type = 'peaking';
     this.dashResonance.frequency.value = 1480;
@@ -379,7 +243,6 @@ export class CarAudioEngine {
     this.speakerShaper = ctx.createWaveShaper();
     this.speakerShaper.oversample = '4x';
 
-    // Sympathetic low-frequency door trim buzz (band-limited strictly below 165 Hz)
     this.rattleFilter = ctx.createBiquadFilter();
     this.rattleFilter.type = 'bandpass';
     this.rattleFilter.frequency.value = 115;
@@ -394,28 +257,25 @@ export class CarAudioEngine {
     this.speakerLPF.type = 'lowpass';
     this.speakerLPF.Q.value = 0.68;
 
-    // Stage 2: Seat delay & acoustic glass crossfeed
+    // Stage 2: Symmetrical Stereo Crossfeed (identical L and R gain/timing!)
     this.splitter = ctx.createChannelSplitter(2);
     this.merger = ctx.createChannelMerger(2);
-    this.delayL = ctx.createDelay(0.05);
-    this.delayR = ctx.createDelay(0.05);
-    this.gainLL = ctx.createGain();
-    this.gainLR = ctx.createGain();
-    this.gainRL = ctx.createGain();
-    this.gainRR = ctx.createGain();
+    this.gainDirectL = ctx.createGain();
+    this.gainDirectR = ctx.createGain();
+    this.gainCrossLR = ctx.createGain();
+    this.gainCrossRL = ctx.createGain();
 
-    // Stage 3: Cabin IR Convolution (with plush headliner LPF on return)
+    // Stage 3: Cabin IR Convolution
     this.convolver = ctx.createConvolver();
     this.irToneFilter = ctx.createBiquadFilter();
     this.irToneFilter.type = 'lowpass';
-    this.irToneFilter.frequency.value = 5400;
     this.irToneFilter.Q.value = 0.65;
     this.irDirect = ctx.createGain();
     this.irSend = ctx.createGain();
     this.irReturn = ctx.createGain();
     this.cabinBus = ctx.createGain();
 
-    // Stage 4: Mic Capsule & Stereo Narrowing
+    // Stage 4: Mic Capsule & Stereo Width
     this.micHPF = ctx.createBiquadFilter();
     this.micHPF.type = 'highpass';
     this.micHPF.Q.value = 0.71;
@@ -442,11 +302,13 @@ export class CarAudioEngine {
     this.micComp.knee.value = 16;
     this.micMakeup = ctx.createGain();
 
-    // Stage 5: Ambience
+    // Stage 5: Ambience + Independent Thunder (routed cleanly post-mic-comp so rain/thunder stay lush & steady!)
     this.ambienceGain = ctx.createGain();
     this.ambienceGain.gain.value = 0;
 
-    // Master Safety Limiter
+    this.thunderGain = ctx.createGain();
+    this.thunderGain.gain.value = 0;
+
     this.limiter = ctx.createDynamicsCompressor();
     this.limiter.threshold.value = -1.0;
     this.limiter.knee.value = 6;
@@ -456,7 +318,7 @@ export class CarAudioEngine {
 
     this.masterGain = ctx.createGain();
 
-    // --- Wire Graph ---
+    // Wire graph
     this.input.connect(this.dryAnalyser);
     this.input.connect(this.dryGain);
     this.dryGain.connect(this.masterGain);
@@ -468,7 +330,6 @@ export class CarAudioEngine {
     this.bassPeak.connect(this.doorWarmth);
     this.doorWarmth.connect(this.crossoverDip);
     this.crossoverDip.connect(this.dashResonance);
-
     this.dashResonance.connect(this.speakerShaper);
     this.speakerShaper.connect(this.speakerSum);
 
@@ -479,17 +340,17 @@ export class CarAudioEngine {
 
     this.speakerSum.connect(this.speakerLPF);
 
+    // Symmetrical L/R crossfeed
     this.speakerLPF.connect(this.splitter);
-    this.splitter.connect(this.delayL, 0);
-    this.splitter.connect(this.delayR, 1);
-    this.delayL.connect(this.gainLL);
-    this.delayL.connect(this.gainLR);
-    this.delayR.connect(this.gainRL);
-    this.delayR.connect(this.gainRR);
-    this.gainLL.connect(this.merger, 0, 0);
-    this.gainRL.connect(this.merger, 0, 0);
-    this.gainLR.connect(this.merger, 0, 1);
-    this.gainRR.connect(this.merger, 0, 1);
+    this.splitter.connect(this.gainDirectL, 0);
+    this.splitter.connect(this.gainCrossLR, 0);
+    this.splitter.connect(this.gainCrossRL, 1);
+    this.splitter.connect(this.gainDirectR, 1);
+
+    this.gainDirectL.connect(this.merger, 0, 0);
+    this.gainCrossRL.connect(this.merger, 0, 0);
+    this.gainCrossLR.connect(this.merger, 0, 1);
+    this.gainDirectR.connect(this.merger, 0, 1);
 
     this.merger.connect(this.irDirect);
     this.irDirect.connect(this.cabinBus);
@@ -498,9 +359,6 @@ export class CarAudioEngine {
     this.convolver.connect(this.irToneFilter);
     this.irToneFilter.connect(this.irReturn);
     this.irReturn.connect(this.cabinBus);
-
-    // Subtle interior ambience enters before the mic capsule so it glues naturally
-    this.ambienceGain.connect(this.cabinBus);
 
     this.cabinBus.connect(this.micHPF);
     this.micHPF.connect(this.micBox);
@@ -522,6 +380,10 @@ export class CarAudioEngine {
     this.micMakeup.connect(this.wetMixGain);
 
     this.wetMixGain.connect(this.masterGain);
+    // Route ambience & thunder smoothly into the master bus so music kicks never pump the rain!
+    this.ambienceGain.connect(this.masterGain);
+    this.thunderGain.connect(this.masterGain);
+
     this.masterGain.connect(this.limiter);
     this.limiter.connect(this.wetAnalyser);
     this.limiter.connect(this.output);
@@ -532,6 +394,7 @@ export class CarAudioEngine {
   public setBypassed(bypass: boolean) {
     this.bypassed = bypass;
     this.updateMixGains();
+    this.syncAmbience();
   }
 
   public setAmbienceActive(active: boolean) {
@@ -542,17 +405,14 @@ export class CarAudioEngine {
   public applyParams(next: CarAudioParams) {
     this.params = { ...next };
     const now = this.ctx.currentTime;
-    const seat = SEAT_POSITIONS[next.seatPosition];
-    const mic = MIC_PROFILES[next.micCharacter];
+    const mic = MIC_PROFILES[next.micCharacter] ?? MIC_PROFILES.phone;
 
-    // Stage 1: Balanced car speaker & sealed cabin physics
     const subFreq = 29 + (1 - next.cabinSize / 100) * 18;
     this.subHPF.frequency.setTargetAtTime(subFreq, now, 0.03);
 
-    const effectiveBass = Math.min(10.5, next.bassBoost * 0.78 + seat.bassBonus);
+    const effectiveBass = Math.min(10.5, next.bassBoost * 0.78);
     this.bassShelf.frequency.setTargetAtTime(next.bassFreq * 1.45, now, 0.03);
     this.bassShelf.gain.setTargetAtTime(effectiveBass * 0.44, now, 0.03);
-
     this.bassPeak.frequency.setTargetAtTime(next.bassFreq, now, 0.03);
     this.bassPeak.gain.setTargetAtTime(effectiveBass * 0.56, now, 0.03);
 
@@ -568,26 +428,19 @@ export class CarAudioEngine {
       this.lastDrive = driveNorm;
     }
     this.rattleGain.gain.setTargetAtTime(driveNorm * driveNorm * 0.065, now, 0.03);
+    this.speakerLPF.frequency.setTargetAtTime(Math.max(4200, next.speakerCutoff), now, 0.03);
 
-    const lpfFreq = Math.max(4200, next.speakerCutoff + seat.hfTrim);
-    this.speakerLPF.frequency.setTargetAtTime(lpfFreq, now, 0.03);
+    // Symmetrical stereo crossfeed (always 100% balanced L/R!)
+    const cross = (next.cabinBleed / 100) * 0.25;
+    const direct = 1 - cross * 0.45;
+    this.gainDirectL.gain.setTargetAtTime(direct, now, 0.03);
+    this.gainDirectR.gain.setTargetAtTime(direct, now, 0.03);
+    this.gainCrossLR.gain.setTargetAtTime(cross, now, 0.03);
+    this.gainCrossRL.gain.setTargetAtTime(cross, now, 0.03);
 
-    // Stage 2: Subtle seat arrival timing & natural crossfeed
-    this.delayL.delayTime.setTargetAtTime(seat.leftDelayMs / 1000, now, 0.03);
-    this.delayR.delayTime.setTargetAtTime(seat.rightDelayMs / 1000, now, 0.03);
-
-    const cross = (next.cabinBleed / 100) * 0.28;
-    const directStereo = 1 - cross * 0.45;
-    this.gainLL.gain.setTargetAtTime(directStereo * seat.leftGain, now, 0.03);
-    this.gainRR.gain.setTargetAtTime(directStereo * seat.rightGain, now, 0.03);
-    this.gainLR.gain.setTargetAtTime(cross * seat.leftGain, now, 0.03);
-    this.gainRL.gain.setTargetAtTime(cross * seat.rightGain, now, 0.03);
-
-    // Stage 3: Smooth glass-and-upholstery cabin reflections
-    if (Math.abs(next.cabinSize - this.lastCabinSize) > 2 || next.seatPosition !== this.lastSeat) {
-      this.convolver.buffer = createCarImpulseResponse(this.ctx, next.cabinSize, seat.reverbScale);
+    if (Math.abs(next.cabinSize - this.lastCabinSize) > 2) {
+      this.convolver.buffer = createCarImpulseResponse(this.ctx, next.cabinSize);
       this.lastCabinSize = next.cabinSize;
-      this.lastSeat = next.seatPosition;
     }
     const sizeNorm = next.cabinSize / 100;
     this.irToneFilter.frequency.setTargetAtTime(4200 + sizeNorm * 2800, now, 0.03);
@@ -595,7 +448,6 @@ export class CarAudioEngine {
     this.irSend.gain.setTargetAtTime(0.32 + sizeNorm * 0.34, now, 0.03);
     this.irReturn.gain.setTargetAtTime(0.85, now, 0.03);
 
-    // Stage 4: Realistic microphone capsule EQ & natural stereo capture
     this.micHPF.frequency.setTargetAtTime(mic.highpassFreq, now, 0.03);
     this.micBox.frequency.setTargetAtTime(mic.boxFreq, now, 0.03);
     this.micBox.gain.setTargetAtTime(mic.boxGain, now, 0.03);
@@ -604,8 +456,8 @@ export class CarAudioEngine {
     this.micPresence.Q.setTargetAtTime(mic.presenceQ, now, 0.03);
     this.micLPF.frequency.setTargetAtTime(mic.lowpassFreq, now, 0.03);
 
-    const bleedNarrow = 1 - (next.cabinBleed / 100) * 0.32;
-    const width = Math.max(0.18, Math.min(1, mic.stereoWidth * bleedNarrow));
+    const bleedNarrow = 1 - (next.cabinBleed / 100) * 0.25;
+    const width = Math.max(0.28, Math.min(1, mic.stereoWidth * bleedNarrow));
     const keep = 0.5 * (1 + width);
     const blend = 0.5 * (1 - width);
     this.msLtoL.gain.setTargetAtTime(keep, now, 0.03);
@@ -613,13 +465,11 @@ export class CarAudioEngine {
     this.msRtoL.gain.setTargetAtTime(blend, now, 0.03);
     this.msRtoR.gain.setTargetAtTime(keep, now, 0.03);
 
-    // Smooth, musical AGC pumping (never crushes vocals/transients)
     const compNorm = next.micCompression / 100;
     this.micComp.threshold.setTargetAtTime(-8 - compNorm * 18, now, 0.03);
     this.micComp.ratio.setTargetAtTime(1.25 + compNorm * 5.2, now, 0.03);
     this.micComp.attack.setTargetAtTime(0.014 + (1 - compNorm) * 0.025, now, 0.03);
     this.micComp.release.setTargetAtTime(0.14 + compNorm * 0.22, now, 0.03);
-    // Loudness-matched makeup compensating for the 0.6 internal wet headroom trim
     this.micMakeup.gain.setTargetAtTime(1.42 + compNorm * 0.38, now, 0.03);
 
     this.masterGain.gain.setTargetAtTime(next.outputGain, now, 0.03);
@@ -637,37 +487,59 @@ export class CarAudioEngine {
 
   private syncAmbience() {
     const now = this.ctx.currentTime;
-    const shouldPlay =
+
+    // Main ambience scene
+    const playScene =
       this.ambienceActive &&
       !this.bypassed &&
       this.params.ambienceType !== 'none' &&
       this.params.ambienceLevel > 0;
 
-    if (!shouldPlay) {
-      this.ambienceGain.gain.setTargetAtTime(0, now, 0.08);
-      return;
+    if (!playScene) {
+      this.ambienceGain.gain.setTargetAtTime(0, now, 0.1);
+    } else {
+      if (this.currentAmbienceType !== this.params.ambienceType || !this.ambienceSource) {
+        this.stopAmbienceSource();
+        let buf = this.ambienceCache.get(this.params.ambienceType);
+        if (buf === undefined) {
+          buf = createAmbienceBuffer(this.ctx, this.params.ambienceType);
+          this.ambienceCache.set(this.params.ambienceType, buf);
+        }
+        if (buf) {
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          src.loop = true;
+          src.connect(this.ambienceGain);
+          src.start();
+          this.ambienceSource = src;
+          this.currentAmbienceType = this.params.ambienceType;
+        }
+      }
+      this.ambienceGain.gain.setTargetAtTime(
+        ambienceGainFor(this.params.ambienceType, this.params.ambienceLevel),
+        now,
+        0.16
+      );
     }
 
-    if (this.currentAmbienceType !== this.params.ambienceType || !this.ambienceSource) {
-      this.stopAmbienceSource();
-      let buf = this.ambienceCache.get(this.params.ambienceType);
-      if (buf === undefined) {
-        buf = createAmbienceBuffer(this.ctx, this.params.ambienceType);
-        this.ambienceCache.set(this.params.ambienceType, buf);
-      }
-      if (buf) {
+    // Independent distant thunder layer
+    const playThunder = this.ambienceActive && !this.bypassed && this.params.thunderLevel > 0;
+    if (!playThunder) {
+      this.thunderGain.gain.setTargetAtTime(0, now, 0.14);
+    } else {
+      if (!this.thunderSource) {
+        if (!this.thunderBuffer) {
+          this.thunderBuffer = createThunderBuffer(this.ctx);
+        }
         const src = this.ctx.createBufferSource();
-        src.buffer = buf;
+        src.buffer = this.thunderBuffer;
         src.loop = true;
-        src.connect(this.ambienceGain);
+        src.connect(this.thunderGain);
         src.start();
-        this.ambienceSource = src;
-        this.currentAmbienceType = this.params.ambienceType;
+        this.thunderSource = src;
       }
+      this.thunderGain.gain.setTargetAtTime(thunderGainFor(this.params.thunderLevel), now, 0.18);
     }
-
-    const targetGain = ambienceGainFor(this.params.ambienceType, this.params.ambienceLevel);
-    this.ambienceGain.gain.setTargetAtTime(targetGain, now, 0.14);
   }
 
   private stopAmbienceSource() {
@@ -682,17 +554,26 @@ export class CarAudioEngine {
     }
   }
 
+  private stopThunderSource() {
+    if (this.thunderSource) {
+      try {
+        this.thunderSource.stop();
+        this.thunderSource.disconnect();
+      } catch {
+        // Already stopped
+      }
+      this.thunderSource = null;
+    }
+  }
+
   public dispose() {
     this.stopAmbienceSource();
+    this.stopThunderSource();
     this.input.disconnect();
     this.output.disconnect();
   }
 }
 
-/**
- * Offline render an AudioBuffer through the exact same calibrated DSP chain
- * and encode to 16-bit PCM WAV Blob for download.
- */
 export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioParams): Promise<Blob> {
   const sampleRate = sourceBuffer.sampleRate;
   const tailSeconds = 0.35;
@@ -702,8 +583,7 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   const src = offline.createBufferSource();
   src.buffer = sourceBuffer;
 
-  const seat = SEAT_POSITIONS[params.seatPosition];
-  const mic = MIC_PROFILES[params.micCharacter];
+  const mic = MIC_PROFILES[params.micCharacter] ?? MIC_PROFILES.phone;
 
   const wetTrim = offline.createGain();
   wetTrim.gain.value = 0.6;
@@ -713,7 +593,7 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   subHPF.frequency.value = 29 + (1 - params.cabinSize / 100) * 18;
   subHPF.Q.value = 0.71;
 
-  const effectiveBass = Math.min(10.5, params.bassBoost * 0.78 + seat.bassBonus);
+  const effectiveBass = Math.min(10.5, params.bassBoost * 0.78);
   const bassShelf = offline.createBiquadFilter();
   bassShelf.type = 'lowshelf';
   bassShelf.frequency.value = params.bassFreq * 1.45;
@@ -762,26 +642,21 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   const speakerSum = offline.createGain();
   const speakerLPF = offline.createBiquadFilter();
   speakerLPF.type = 'lowpass';
-  speakerLPF.frequency.value = Math.max(4200, params.speakerCutoff + seat.hfTrim);
+  speakerLPF.frequency.value = Math.max(4200, params.speakerCutoff);
   speakerLPF.Q.value = 0.68;
 
   const splitter = offline.createChannelSplitter(2);
   const merger = offline.createChannelMerger(2);
-  const delayL = offline.createDelay(0.05);
-  const delayR = offline.createDelay(0.05);
-  delayL.delayTime.value = seat.leftDelayMs / 1000;
-  delayR.delayTime.value = seat.rightDelayMs / 1000;
-
-  const cross = (params.cabinBleed / 100) * 0.28;
-  const directStereo = 1 - cross * 0.45;
-  const gLL = offline.createGain(); gLL.gain.value = directStereo * seat.leftGain;
-  const gRR = offline.createGain(); gRR.gain.value = directStereo * seat.rightGain;
-  const gLR = offline.createGain(); gLR.gain.value = cross * seat.leftGain;
-  const gRL = offline.createGain(); gRL.gain.value = cross * seat.rightGain;
+  const cross = (params.cabinBleed / 100) * 0.25;
+  const direct = 1 - cross * 0.45;
+  const gDL = offline.createGain(); gDL.gain.value = direct;
+  const gDR = offline.createGain(); gDR.gain.value = direct;
+  const gCLR = offline.createGain(); gCLR.gain.value = cross;
+  const gCRL = offline.createGain(); gCRL.gain.value = cross;
 
   const sizeNorm = params.cabinSize / 100;
   const convolver = offline.createConvolver();
-  convolver.buffer = createCarImpulseResponse(offline, params.cabinSize, seat.reverbScale);
+  convolver.buffer = createCarImpulseResponse(offline, params.cabinSize);
   const irToneFilter = offline.createBiquadFilter();
   irToneFilter.type = 'lowpass';
   irToneFilter.frequency.value = 4200 + sizeNorm * 2800;
@@ -790,20 +665,6 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   const irSend = offline.createGain(); irSend.gain.value = 0.32 + sizeNorm * 0.34;
   const irReturn = offline.createGain(); irReturn.gain.value = 0.85;
   const cabinBus = offline.createGain();
-
-  if (params.ambienceType !== 'none' && params.ambienceLevel > 0) {
-    const ambBuf = createAmbienceBuffer(offline, params.ambienceType);
-    if (ambBuf) {
-      const ambSrc = offline.createBufferSource();
-      ambSrc.buffer = ambBuf;
-      ambSrc.loop = true;
-      const ambGain = offline.createGain();
-      ambGain.gain.value = ambienceGainFor(params.ambienceType, params.ambienceLevel);
-      ambSrc.connect(ambGain);
-      ambGain.connect(cabinBus);
-      ambSrc.start(0);
-    }
-  }
 
   const micHPF = offline.createBiquadFilter();
   micHPF.type = 'highpass';
@@ -829,8 +690,8 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
 
   const widthSplitter = offline.createChannelSplitter(2);
   const widthMerger = offline.createChannelMerger(2);
-  const bleedNarrow = 1 - (params.cabinBleed / 100) * 0.32;
-  const width = Math.max(0.18, Math.min(1, mic.stereoWidth * bleedNarrow));
+  const bleedNarrow = 1 - (params.cabinBleed / 100) * 0.25;
+  const width = Math.max(0.28, Math.min(1, mic.stereoWidth * bleedNarrow));
   const keep = 0.5 * (1 + width);
   const blend = 0.5 * (1 - width);
   const msLL = offline.createGain(); msLL.gain.value = keep;
@@ -863,10 +724,33 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   limiter.knee.value = 6;
   limiter.ratio.value = 10;
 
-  // Wire
-  src.connect(dryGain);
-  dryGain.connect(master);
+  if (params.ambienceType !== 'none' && params.ambienceLevel > 0) {
+    const ambBuf = createAmbienceBuffer(offline, params.ambienceType);
+    if (ambBuf) {
+      const ambSrc = offline.createBufferSource();
+      ambSrc.buffer = ambBuf;
+      ambSrc.loop = true;
+      const ambGain = offline.createGain();
+      ambGain.gain.value = ambienceGainFor(params.ambienceType, params.ambienceLevel);
+      ambSrc.connect(ambGain);
+      ambGain.connect(master);
+      ambSrc.start(0);
+    }
+  }
 
+  if (params.thunderLevel > 0) {
+    const thunderBuf = createThunderBuffer(offline);
+    const tSrc = offline.createBufferSource();
+    tSrc.buffer = thunderBuf;
+    tSrc.loop = true;
+    const tGain = offline.createGain();
+    tGain.gain.value = thunderGainFor(params.thunderLevel);
+    tSrc.connect(tGain);
+    tGain.connect(master);
+    tSrc.start(0);
+  }
+
+  src.connect(dryGain); dryGain.connect(master);
   src.connect(wetTrim);
   wetTrim.connect(subHPF);
   subHPF.connect(bassShelf);
@@ -883,12 +767,10 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   speakerSum.connect(speakerLPF);
 
   speakerLPF.connect(splitter);
-  splitter.connect(delayL, 0);
-  splitter.connect(delayR, 1);
-  delayL.connect(gLL); delayL.connect(gLR);
-  delayR.connect(gRL); delayR.connect(gRR);
-  gLL.connect(merger, 0, 0); gRL.connect(merger, 0, 0);
-  gLR.connect(merger, 0, 1); gRR.connect(merger, 0, 1);
+  splitter.connect(gDL, 0); splitter.connect(gCLR, 0);
+  splitter.connect(gCRL, 1); splitter.connect(gDR, 1);
+  gDL.connect(merger, 0, 0); gCRL.connect(merger, 0, 0);
+  gCLR.connect(merger, 0, 1); gDR.connect(merger, 0, 1);
 
   merger.connect(irDirect); irDirect.connect(cabinBus);
   merger.connect(irSend); irSend.connect(convolver); convolver.connect(irToneFilter); irToneFilter.connect(irReturn); irReturn.connect(cabinBus);

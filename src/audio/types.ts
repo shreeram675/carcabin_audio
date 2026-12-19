@@ -1,8 +1,15 @@
-export type SeatPosition = 'driver' | 'passenger' | 'backseat';
+export type MicCharacter = 'phone' | 'voicememo' | 'condenser';
 
-export type MicCharacter = 'phone' | 'dashcam' | 'voicememo' | 'condenser';
-
-export type AmbienceType = 'none' | 'parked' | 'highway' | 'rain';
+export type AmbienceType =
+  | 'none'
+  | 'rain'
+  | 'thunderstorm'
+  | 'wipers'
+  | 'city-rain'
+  | 'highway'
+  | 'coastal'
+  | 'summer-night'
+  | 'parked';
 
 export type AudioSourceMode = 'demo' | 'file' | 'tab' | 'mic';
 
@@ -21,18 +28,18 @@ export interface CarAudioParams {
   speakerCutoff: number;
   /** Early reflection density & IR decay length (0 to 100) */
   cabinSize: number;
-  /** Stereo narrowing & acoustic glass crossfeed (0 to 100) */
+  /** Symmetrical stereo cabin bleed / crossfeed (0 to 100) */
   cabinBleed: number;
-  /** Listening / mic placement inside the vehicle */
-  seatPosition: SeatPosition;
   /** Microphone capsule EQ & bandwidth profile */
   micCharacter: MicCharacter;
   /** Microphone AGC / limiter pumping (0 to 100) */
   micCompression: number;
-  /** Ambient background noise bed type */
+  /** Ambient background vibe scene */
   ambienceType: AmbienceType;
-  /** Ambient noise floor level (0 to 100) */
+  /** Ambient scene volume level (0 to 100) */
   ambienceLevel: number;
+  /** Independent distant rolling thunder layer (0 to 100) */
+  thunderLevel: number;
   /** Wet/dry blend of car cabin effect (0 to 100) */
   mix: number;
   /** Output master gain (0 to 1.5) */

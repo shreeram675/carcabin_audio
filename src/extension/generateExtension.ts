@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { DEFAULT_PRESETS, MIC_PROFILES, SEAT_POSITIONS } from '../audio/presets';
+import { DEFAULT_PRESETS, MIC_PROFILES } from '../audio/presets';
 import type { CarAudioParams } from '../audio/types';
 
 export interface ExtensionFile {
@@ -13,10 +13,10 @@ function buildManifestJson(): string {
   return JSON.stringify(
     {
       manifest_version: 3,
-      name: 'CabinMic — Car Speaker & Cabin Mic',
-      version: '1.1.0',
+      name: 'CabinMic — Car Audio & Vibe Studio',
+      version: '1.2.0',
       description:
-        'Transforms any Chrome tab audio into sound as if played through car speakers and recorded with a microphone inside the cabin.',
+        'Transforms any Chrome tab audio into balanced stereo car speakers with lush cabin rain, thunder, wipers, highway, coastal, and night vibes.',
       permissions: ['tabCapture', 'offscreen', 'storage', 'activeTab'],
       background: {
         service_worker: 'background.js',
@@ -42,9 +42,7 @@ function buildManifestJson(): string {
 }
 
 function buildBackgroundJs(defaultParams: CarAudioParams, defaultPresetId: string): string {
-  return `// CabinMic Manifest V3 Service Worker
-// Coordinates tabCapture stream IDs, offscreen Web Audio DSP lifecycle, and popup state.
-
+  return `// CabinMic Manifest V3 Service Worker (v1.2.0)
 const DEFAULT_PARAMS = ${JSON.stringify(defaultParams, null, 2)};
 const DEFAULT_PRESET_ID = ${JSON.stringify(defaultPresetId)};
 
@@ -66,12 +64,10 @@ async function ensureOffscreenDocument() {
     await chrome.offscreen.createDocument({
       url: 'offscreen.html',
       reasons: ['USER_MEDIA'],
-      justification: 'Process captured tab audio through the CabinMic Web Audio car-cabin DSP graph.',
+      justification: 'Process captured tab audio through the CabinMic Web Audio car-cabin DSP and ambience engine.',
     });
   } catch (err) {
-    if (!String(err).includes('single offscreen')) {
-      throw err;
-    }
+    if (!String(err).includes('single offscreen')) throw err;
   }
 }
 
@@ -83,7 +79,7 @@ async function getStoredState() {
   };
 }
 
-function updateBadge(tabId, enabled) {
+function updateBadge(enabled) {
   if (enabled) {
     chrome.action.setBadgeText({ text: 'ON' });
     chrome.action.setBadgeBackgroundColor({ color: '#E59A38' });
@@ -97,20 +93,14 @@ async function stopActiveCapture() {
   if (await hasOffscreenDocument()) {
     try {
       await chrome.runtime.sendMessage({ target: 'offscreen', type: 'STOP_CAPTURE' });
-    } catch {
-      // Offscreen document may already be closing
-    }
+    } catch {}
   }
-  if (activeTabId !== null) {
-    updateBadge(activeTabId, false);
-    activeTabId = null;
-  }
+  activeTabId = null;
+  updateBadge(false);
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  if (tabId === activeTabId) {
-    stopActiveCapture();
-  }
+  if (tabId === activeTabId) stopActiveCapture();
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -120,12 +110,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     try {
       if (msg.type === 'GET_STATE') {
         const stored = await getStoredState();
-        sendResponse({
-          ok: true,
-          activeTabId,
-          params: stored.params,
-          presetId: stored.presetId,
-        });
+        sendResponse({ ok: true, activeTabId, params: stored.params, presetId: stored.presetId });
         return;
       }
 
@@ -151,7 +136,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         });
         if (result && result.ok) {
           activeTabId = tabId;
-          updateBadge(tabId, true);
+          updateBadge(true);
           sendResponse({ ok: true, activeTabId });
         } else {
           sendResponse({ ok: false, error: result?.error || 'Could not start audio capture.' });
@@ -172,21 +157,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           ...(msg.presetId !== undefined ? { presetId: msg.presetId } : {}),
         });
         if (await hasOffscreenDocument()) {
-          await chrome.runtime.sendMessage({
-            target: 'offscreen',
-            type: 'UPDATE_PARAMS',
-            params,
-          });
+          await chrome.runtime.sendMessage({ target: 'offscreen', type: 'UPDATE_PARAMS', params });
         }
         sendResponse({ ok: true });
         return;
       }
 
       if (msg.type === 'OFFSCREEN_STOPPED') {
-        if (activeTabId !== null) {
-          updateBadge(activeTabId, false);
-          activeTabId = null;
-        }
+        activeTabId = null;
+        updateBadge(false);
         sendResponse({ ok: true });
         return;
       }
@@ -217,16 +196,269 @@ function buildOffscreenHtml(): string {
 }
 
 function buildOffscreenJs(): string {
-  return `// CabinMic Offscreen Web Audio DSP Engine (Studio Calibrated)
-// Captures tab audio via chromeMediaSource='tab' and routes it through the
-// calibrated car speaker + smooth cabin reflection + microphone pipeline.
+  return `// CabinMic Offscreen Web Audio Engine (v1.2.0)
+// Balanced symmetrical stereo car cabin DSP + lush rain, thunder, wipers,
+// city rain, highway, coastal waves, and summer night crickets soundscapes.
 
 const MIC_PROFILES = ${JSON.stringify(MIC_PROFILES, null, 2)};
-const SEAT_POSITIONS = ${JSON.stringify(SEAT_POSITIONS, null, 2)};
 
 let activeCtx = null;
 let activeStream = null;
 let engine = null;
+
+function makeRng(seedStart) {
+  let seed = seedStart % 2147483647;
+  if (seed <= 0) seed += 2147483646;
+  return () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+}
+
+function applyLoopCrossfade(buffer, fadeSec) {
+  const fadeLen = Math.min(Math.floor(buffer.sampleRate * fadeSec), Math.floor(buffer.length * 0.15));
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < fadeLen; i++) {
+      const a = i / fadeLen;
+      const tailIdx = data.length - fadeLen + i;
+      data[i] = data[i] * Math.sin(a * Math.PI * 0.5) + data[tailIdx] * Math.cos(a * Math.PI * 0.5);
+    }
+  }
+}
+
+function addRainWashAndDrops(left, right, sr, rand, washGain, dampCoeff, dropCount, dropAmpScale) {
+  const length = left.length;
+  const channels = [left, right];
+  for (let ch = 0; ch < 2; ch++) {
+    const data = channels[ch];
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, lp1 = 0, lp2 = 0;
+    for (let i = 0; i < length; i++) {
+      const w = rand() * 2 - 1;
+      b0 = 0.99886 * b0 + w * 0.0555179;
+      b1 = 0.99332 * b1 + w * 0.0750759;
+      b2 = 0.96900 * b2 + w * 0.1538520;
+      b3 = 0.86650 * b3 + w * 0.3104856;
+      b4 = 0.55000 * b4 + w * 0.5329522;
+      b5 = -0.7616 * b5 - w * 0.0168980;
+      const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.058;
+      b6 = w * 0.115926;
+      lp1 += dampCoeff * (pink - lp1);
+      lp2 += 0.032 * (pink - lp2);
+      data[i] += (lp1 * 0.82 + lp2 * 0.52) * washGain;
+    }
+    for (let d = 0; d < dropCount; d++) {
+      const start = Math.floor(rand() * (length - 1800));
+      const amp = (0.018 + rand() * 0.052) * dropAmpScale;
+      const freq = 520 + rand() * 1450;
+      const len = Math.floor(170 + rand() * 480);
+      const pan = ch === 0 ? 0.55 + rand() * 0.45 : 0.35 + rand() * 0.45;
+      for (let j = 0; j < len; j++) {
+        if (start + j >= length) break;
+        const env = Math.min(1, j / 26) * Math.exp(-j / (len * 0.25));
+        data[start + j] += Math.sin((2 * Math.PI * freq * j) / sr) * env * amp * pan;
+      }
+    }
+  }
+}
+
+function addThunderClap(left, right, sr, rand, startSec, durationSec, amplitude, pan) {
+  const startIdx = Math.floor(startSec * sr);
+  const len = Math.floor(durationSec * sr);
+  const gainL = Math.cos((pan + 1) * Math.PI * 0.25);
+  const gainR = Math.sin((pan + 1) * Math.PI * 0.25);
+  let lpL1 = 0, lpL2 = 0, lpR1 = 0, lpR2 = 0, rL = 0, rR = 0;
+  const e1 = 0.22 + rand() * 0.14;
+  const e2 = 0.48 + rand() * 0.18;
+  for (let j = 0; j < len; j++) {
+    const idx = startIdx + j;
+    if (idx >= left.length) break;
+    const t = j / len;
+    const env = (Math.exp(-Math.pow((t - 0.085) / 0.055, 2)) * 0.95
+      + 0.65 * Math.exp(-Math.pow((t - e1) / 0.095, 2))
+      + 0.42 * Math.exp(-Math.pow((t - e2) / 0.16, 2))
+      + Math.exp(-t * 2.6) * (1 - Math.exp(-t * 36)) * 0.6)
+      * (0.72 + 0.28 * Math.sin(t * 26 + rand() * 0.15)) * amplitude;
+    const cut = Math.max(0.012, 0.095 * (1 - t * 0.85));
+    const nL = rand() * 2 - 1, nR = rand() * 2 - 1;
+    lpL1 += cut * (nL - lpL1); lpL2 += cut * 0.85 * (lpL1 - lpL2);
+    lpR1 += cut * (nR - lpR1); lpR2 += cut * 0.85 * (lpR1 - lpR2);
+    rL += 0.008 * (nL - rL); rR += 0.008 * (nR - rR);
+    left[idx] += (lpL2 * 0.95 + rL * 3.8) * env * gainL;
+    right[idx] += (lpR2 * 0.95 + rR * 3.8) * env * gainR;
+  }
+}
+
+function addPassingCarWhoosh(left, right, sr, rand, startSec, durationSec, amp, dir) {
+  const startIdx = Math.floor(startSec * sr);
+  const len = Math.floor(durationSec * sr);
+  let lpL = 0, lpR = 0;
+  for (let j = 0; j < len; j++) {
+    const idx = startIdx + j;
+    if (idx >= left.length) break;
+    const t = j / len;
+    const s = Math.pow(Math.sin(t * Math.PI), 3);
+    const pan = dir === 1 ? t : 1 - t;
+    const cut = 0.03 + s * 0.14;
+    lpL += cut * ((rand() * 2 - 1) - lpL);
+    lpR += cut * ((rand() * 2 - 1) - lpR);
+    left[idx] += lpL * s * amp * Math.cos(pan * Math.PI * 0.5);
+    right[idx] += lpR * s * amp * Math.sin(pan * Math.PI * 0.5);
+  }
+}
+
+function addWiperSweep(left, right, sr, rand, startSec, sweepDurSec, amp, forward) {
+  const startIdx = Math.floor(startSec * sr);
+  const len = Math.floor(sweepDurSec * sr);
+  let lp = 0, hpPrev = 0;
+  for (let j = 0; j < len; j++) {
+    const idx = startIdx + j;
+    if (idx >= left.length) break;
+    const t = j / len;
+    const glide = Math.pow(Math.sin(t * Math.PI), 0.8);
+    const thud = Math.exp(-Math.pow((t - 0.04) / 0.025, 2)) * 0.55;
+    lp += 0.055 * ((rand() * 2 - 1) - lp);
+    const band = lp - hpPrev;
+    hpPrev += 0.008 * (lp - hpPrev);
+    const swoosh = band * glide * 0.72 + Math.sin(2 * Math.PI * 64 * (j / sr)) * thud * 0.18;
+    const pan = forward ? 0.25 + t * 0.5 : 0.75 - t * 0.5;
+    left[idx] += swoosh * amp * (1 - pan * 0.45);
+    right[idx] += swoosh * amp * (0.55 + pan * 0.45);
+  }
+}
+
+function createThunderBuffer(ctx) {
+  const sr = ctx.sampleRate;
+  const buffer = ctx.createBuffer(2, sr * 12, sr);
+  const l = buffer.getChannelData(0), r = buffer.getChannelData(1);
+  const rand = makeRng(77419);
+  addThunderClap(l, r, sr, rand, 0.9, 4.2, 0.52, -0.45);
+  addThunderClap(l, r, sr, rand, 5.1, 3.6, 0.36, 0.55);
+  addThunderClap(l, r, sr, rand, 8.2, 3.5, 0.46, 0.12);
+  applyLoopCrossfade(buffer, 0.5);
+  return buffer;
+}
+
+function createAmbienceBuffer(ctx, type) {
+  if (type === 'none') return null;
+  const sr = ctx.sampleRate;
+  const duration = type === 'rain' || type === 'parked' ? 6 : 10;
+  const length = sr * duration;
+  const buffer = ctx.createBuffer(2, length, sr);
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+  const rand = makeRng(
+    type === 'thunderstorm' ? 30921 :
+    type === 'wipers' ? 50113 :
+    type === 'city-rain' ? 61201 :
+    type === 'coastal' ? 88421 :
+    type === 'summer-night' ? 92117 :
+    type === 'highway' ? 44171 : 72133
+  );
+
+  if (type === 'rain') {
+    addRainWashAndDrops(left, right, sr, rand, 0.95, 0.12, 180, 1.0);
+  } else if (type === 'thunderstorm') {
+    addRainWashAndDrops(left, right, sr, rand, 1.15, 0.16, 300, 1.2);
+    addThunderClap(left, right, sr, rand, 0.6, 3.8, 0.38, -0.5);
+    addThunderClap(left, right, sr, rand, 5.2, 4.1, 0.44, 0.42);
+  } else if (type === 'wipers') {
+    addRainWashAndDrops(left, right, sr, rand, 0.92, 0.13, 190, 0.95);
+    addWiperSweep(left, right, sr, rand, 1.1, 0.62, 0.58, true);
+    addWiperSweep(left, right, sr, rand, 1.78, 0.62, 0.52, false);
+    addWiperSweep(left, right, sr, rand, 6.1, 0.62, 0.56, true);
+    addWiperSweep(left, right, sr, rand, 6.78, 0.62, 0.5, false);
+  } else if (type === 'city-rain') {
+    addRainWashAndDrops(left, right, sr, rand, 0.8, 0.11, 140, 0.88);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ch === 0 ? left : right;
+      let lp = 0;
+      for (let i = 0; i < length; i++) { lp += 0.018 * ((rand() * 2 - 1) - lp); d[i] += lp * 0.14; }
+    }
+    addPassingCarWhoosh(left, right, sr, rand, 1.4, 2.3, 0.36, 1);
+    addPassingCarWhoosh(left, right, sr, rand, 6.0, 2.6, 0.3, -1);
+  } else if (type === 'highway') {
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ch === 0 ? left : right;
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, lp1 = 0, lp2 = 0, bp = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / sr, w = rand() * 2 - 1;
+        b0 = 0.99886 * b0 + w * 0.0555179;
+        b1 = 0.99332 * b1 + w * 0.0750759;
+        b2 = 0.96900 * b2 + w * 0.1538520;
+        b3 = 0.86650 * b3 + w * 0.3104856;
+        b4 = 0.55000 * b4 + w * 0.5329522;
+        b5 = -0.7616 * b5 - w * 0.0168980;
+        const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.055;
+        b6 = w * 0.115926;
+        lp1 += 0.05 * (pink - lp1); bp += 0.008 * (lp1 - bp); lp2 += 0.22 * (pink - lp2);
+        data[i] += (lp1 - bp) * 1.9 * (0.88 + 0.12 * Math.sin(2 * Math.PI * 0.2 * t + ch * 0.8)) + lp2 * 0.16;
+      }
+    }
+    addPassingCarWhoosh(left, right, sr, rand, 3.2, 1.9, 0.24, -1);
+    addPassingCarWhoosh(left, right, sr, rand, 7.6, 1.7, 0.2, 1);
+  } else if (type === 'coastal') {
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ch === 0 ? left : right;
+      let lp1 = 0, lp2 = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / sr, w = rand() * 2 - 1;
+        const wave1 = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * (t / duration) * 2 - 0.8 + ch * 0.35), 2.4);
+        const wave2 = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * (t / duration) * 1 + 1.2 - ch * 0.25), 1.8);
+        lp1 += (0.025 + wave1 * 0.07) * (w - lp1); lp2 += 0.09 * (w - lp2);
+        data[i] += lp1 * (0.26 + wave1 * 0.62 + wave2 * 0.34) * 0.42 + lp2 * 0.032;
+      }
+    }
+  } else if (type === 'summer-night') {
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ch === 0 ? left : right;
+      let lp = 0;
+      for (let i = 0; i < length; i++) { lp += 0.03 * ((rand() * 2 - 1) - lp); data[i] += lp * 0.085; }
+    }
+    const voices = [
+      { freq: 3820, rate: 2.2, phase: 0.1, pan: 0.25, amp: 0.011 },
+      { freq: 4180, rate: 1.9, phase: 1.7, pan: 0.78, amp: 0.009 },
+      { freq: 3640, rate: 2.6, phase: 3.3, pan: 0.55, amp: 0.007 },
+    ];
+    for (const v of voices) {
+      for (let i = 0; i < length; i++) {
+        const t = i / sr;
+        const c = Math.sin(2 * Math.PI * v.rate * t + v.phase);
+        const gate = c > 0.25 ? Math.pow((c - 0.25) / 0.75, 1.5) : 0;
+        const s = Math.sin(2 * Math.PI * v.freq * t) * gate * (0.5 + 0.5 * Math.sin(2 * Math.PI * 28 * t)) * v.amp;
+        left[i] += s * Math.cos(v.pan * Math.PI * 0.5);
+        right[i] += s * Math.sin(v.pan * Math.PI * 0.5);
+      }
+    }
+  } else if (type === 'parked') {
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ch === 0 ? left : right;
+      let lp1 = 0, lp2 = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / sr, w = rand() * 2 - 1;
+        lp1 += 0.02 * (w - lp1); lp2 += 0.065 * (w - lp2);
+        data[i] += (lp1 * 0.34 + (lp2 - lp1) * 0.1) * (0.9 + 0.1 * Math.sin(2 * Math.PI * 0.17 * t + ch * 1.1));
+      }
+    }
+  }
+
+  applyLoopCrossfade(buffer, type === 'parked' || type === 'rain' ? 0.35 : 0.55);
+  return buffer;
+}
+
+function ambienceGainFor(type, level) {
+  const n = Math.max(0, Math.min(1, level / 100));
+  if (type === 'thunderstorm') return n * n * 0.24 + n * 0.07;
+  if (type === 'rain' || type === 'wipers') return n * n * 0.21 + n * 0.06;
+  if (type === 'city-rain' || type === 'coastal') return n * n * 0.22 + n * 0.065;
+  if (type === 'highway') return n * n * 0.16 + n * 0.05;
+  if (type === 'summer-night') return n * n * 0.2 + n * 0.06;
+  return n * n * 0.1 + n * 0.03;
+}
+
+function thunderGainFor(level) {
+  const n = Math.max(0, Math.min(1, level / 100));
+  return n * n * 0.42 + n * 0.1;
+}
 
 function makeSpeakerCurve(driveNorm) {
   const samples = 2048;
@@ -235,8 +467,7 @@ function makeSpeakerCurve(driveNorm) {
   const norm = Math.tanh(k);
   for (let i = 0; i < samples; i++) {
     const x = (i * 2) / samples - 1;
-    const asym = x >= 0 ? x : x * (1 - driveNorm * 0.045);
-    curve[i] = Math.tanh(asym * k) / norm;
+    curve[i] = Math.tanh((x >= 0 ? x : x * (1 - driveNorm * 0.045)) * k) / norm;
   }
   return curve;
 }
@@ -247,164 +478,62 @@ function makeRattleCurve(amount) {
   const k = 1.2 + amount * 5.2;
   const norm = Math.tanh(k);
   for (let i = 0; i < samples; i++) {
-    const x = (i * 2) / samples - 1;
-    curve[i] = Math.tanh(x * k) / norm;
+    curve[i] = Math.tanh(((i * 2) / samples - 1) * k) / norm;
   }
   return curve;
 }
 
-function createCarImpulseResponse(ctx, cabinSize, seatReverbScale) {
+function createCarImpulseResponse(ctx, cabinSize) {
   const sizeNorm = Math.max(0, Math.min(1, cabinSize / 100));
-  const duration = Math.min(0.38, (0.11 + sizeNorm * 0.17) * seatReverbScale);
+  const duration = Math.min(0.38, 0.115 + sizeNorm * 0.18);
   const sr = ctx.sampleRate;
   const length = Math.max(512, Math.floor(sr * duration));
   const impulse = ctx.createBuffer(2, length, sr);
-
-  let seed = 419831;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  const left = impulse.getChannelData(0);
-  const right = impulse.getChannelData(1);
+  const rand = makeRng(419831);
+  const left = impulse.getChannelData(0), right = impulse.getChannelData(1);
 
   const reflections = [
-    [2.8, 0.56, 0.34, 0.45],
-    [4.4, 0.38, 0.54, 0.55],
-    [6.7, 0.42, 0.36, 0.65],
-    [9.2, 0.32, 0.40, 0.72],
-    [12.4, 0.28, 0.24, 0.85],
-    [16.1, 0.22, 0.26, 0.95],
-    [21.4, 0.18, 0.17, 1.15],
-    [27.8, 0.14, 0.15, 1.35],
-    [35.2, 0.11, 0.10, 1.50],
-    [44.0, 0.08, 0.08, 1.75],
+    [2.8, 0.48, 0.45], [4.4, 0.46, 0.55], [6.7, 0.39, 0.65], [9.2, 0.36, 0.72],
+    [12.4, 0.26, 0.85], [16.1, 0.24, 0.95], [21.4, 0.18, 1.15], [27.8, 0.14, 1.35],
+    [35.2, 0.11, 1.5], [44.0, 0.08, 1.75],
   ];
-
   const scale = 0.78 + sizeNorm * 0.58;
-  for (const [ms, ampL, ampR, spreadMs] of reflections) {
-    const centerL = (ms * scale * sr) / 1000;
-    const centerR = ((ms * scale + 0.42 + rand() * 0.35) * sr) / 1000;
+  for (const [ms, amp, spreadMs] of reflections) {
+    const center = (ms * scale * sr) / 1000;
     const sigma = Math.max(4, (spreadMs * sr) / 1000);
     const radius = Math.ceil(sigma * 2.5);
     const signR = rand() > 0.45 ? 1 : -1;
     for (let offset = -radius; offset <= radius; offset++) {
-      const g = Math.exp(-(offset * offset) / (2 * sigma * sigma));
-      const microL = 0.65 + 0.35 * (rand() * 2 - 1);
-      const microR = 0.65 + 0.35 * (rand() * 2 - 1);
-      const iL = Math.floor(centerL + offset);
-      const iR = Math.floor(centerR + offset);
-      if (iL >= 0 && iL < length) left[iL] += ampL * g * microL * 0.18;
-      if (iR >= 0 && iR < length) right[iR] += ampR * g * microR * 0.18 * signR;
+      const idx = Math.floor(center + offset);
+      if (idx >= 0 && idx < length) {
+        const g = Math.exp(-(offset * offset) / (2 * sigma * sigma));
+        left[idx] += amp * g * (0.65 + 0.35 * (rand() * 2 - 1)) * 0.18;
+        right[idx] += amp * g * (0.65 + 0.35 * (rand() * 2 - 1)) * 0.18 * signR;
+      }
     }
   }
-
-  const preDelaySamples = Math.floor(sr * 0.004);
+  const preDelay = Math.floor(sr * 0.004);
   let lpL1 = 0, lpR1 = 0, lpL2 = 0, lpR2 = 0;
-  for (let i = preDelaySamples; i < length; i++) {
-    const t = (i - preDelaySamples) / (length - preDelaySamples);
+  for (let i = preDelay; i < length; i++) {
+    const t = (i - preDelay) / (length - preDelay);
     const env = Math.pow(1 - t, 2.2) * Math.exp(-t * 4.2);
-    const coeff = Math.max(0.055, 0.36 * (1 - t * 0.78));
-    lpL1 += coeff * ((rand() * 2 - 1) - lpL1);
-    lpL2 += coeff * 0.75 * (lpL1 - lpL2);
-    lpR1 += coeff * ((rand() * 2 - 1) - lpR1);
-    lpR2 += coeff * 0.75 * (lpR1 - lpR2);
-    left[i] += lpL2 * env * 0.28;
-    right[i] += lpR2 * env * 0.28;
+    const c = Math.max(0.055, 0.36 * (1 - t * 0.78));
+    lpL1 += c * ((rand() * 2 - 1) - lpL1); lpL2 += c * 0.75 * (lpL1 - lpL2);
+    lpR1 += c * ((rand() * 2 - 1) - lpR1); lpR2 += c * 0.75 * (lpR1 - lpR2);
+    left[i] += lpL2 * env * 0.28; right[i] += lpR2 * env * 0.28;
   }
-
-  let meanL = 0, meanR = 0;
-  for (let i = 0; i < length; i++) { meanL += left[i]; meanR += right[i]; }
-  meanL /= length; meanR /= length;
-
-  let energy = 0;
-  for (let i = 0; i < length; i++) {
-    left[i] -= meanL; right[i] -= meanR;
-    energy += left[i] * left[i] + right[i] * right[i];
-  }
-  const rms = Math.sqrt(energy / (length * 2));
-  const gain = rms > 0 ? Math.min(2.6, 0.088 / rms) : 1;
-  for (let i = 0; i < length; i++) { left[i] *= gain; right[i] *= gain; }
+  const normCh = (d) => {
+    let mean = 0; for (let i = 0; i < d.length; i++) mean += d[i]; mean /= d.length;
+    let e = 0; for (let i = 0; i < d.length; i++) { d[i] -= mean; e += d[i] * d[i]; }
+    const g = e > 0 ? Math.min(2.6, 0.088 / Math.sqrt(e / d.length)) : 1;
+    for (let i = 0; i < d.length; i++) d[i] *= g;
+  };
+  normCh(left); normCh(right);
   return impulse;
 }
 
-function createAmbienceBuffer(ctx, type) {
-  if (type === 'none') return null;
-  const sr = ctx.sampleRate;
-  const length = sr * 5;
-  const buffer = ctx.createBuffer(2, length, sr);
-  let seed = type === 'rain' ? 19921 : type === 'highway' ? 44171 : 72133;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  for (let ch = 0; ch < 2; ch++) {
-    const data = buffer.getChannelData(ch);
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, lp1 = 0, lp2 = 0, bp = 0;
-    for (let i = 0; i < length; i++) {
-      const t = i / sr;
-      const w = rand() * 2 - 1;
-      b0 = 0.99886 * b0 + w * 0.0555179;
-      b1 = 0.99332 * b1 + w * 0.0750759;
-      b2 = 0.96900 * b2 + w * 0.1538520;
-      b3 = 0.86650 * b3 + w * 0.3104856;
-      b4 = 0.55000 * b4 + w * 0.5329522;
-      b5 = -0.7616 * b5 - w * 0.0168980;
-      const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.055;
-      b6 = w * 0.115926;
-
-      if (type === 'parked') {
-        lp1 += 0.022 * (pink - lp1);
-        lp2 += 0.08 * (pink - lp2);
-        const breath = 0.92 + 0.08 * Math.sin(2 * Math.PI * 0.2 * t + ch * 1.1);
-        data[i] = (lp1 * 1.35 + (lp2 - lp1) * 0.32) * breath;
-      } else if (type === 'highway') {
-        const mod = 0.86 + 0.14 * Math.sin(2 * Math.PI * 0.2 * t + ch * 0.9);
-        lp1 += 0.05 * (pink - lp1);
-        bp += 0.008 * (lp1 - bp);
-        lp2 += 0.24 * (pink - lp2);
-        data[i] = (lp1 - bp) * 1.85 * mod + lp2 * 0.14;
-      } else if (type === 'rain') {
-        lp1 += 0.11 * (pink - lp1);
-        data[i] = lp1 * 0.88;
-      }
-    }
-
-    if (type === 'rain') {
-      for (let d = 0; d < 130; d++) {
-        const start = Math.floor(rand() * (length - 1200));
-        const amp = 0.015 + rand() * 0.045;
-        const freq = 580 + rand() * 1450;
-        const len = Math.floor(180 + rand() * 440);
-        for (let j = 0; j < len; j++) {
-          if (start + j >= length) break;
-          const env = Math.sin((Math.PI * Math.min(j, 30)) / 60) * Math.exp(-j / (len * 0.28));
-          data[start + j] += Math.sin((2 * Math.PI * freq * j) / sr) * env * amp;
-        }
-      }
-    }
-    const fade = Math.floor(sr * 0.15);
-    for (let i = 0; i < fade; i++) {
-      const a = i / fade;
-      data[i] = data[i] * Math.sin(a * Math.PI * 0.5) + data[length - fade + i] * Math.cos(a * Math.PI * 0.5);
-    }
-  }
-  return buffer;
-}
-
-function ambienceGainFor(type, level) {
-  const norm = Math.max(0, Math.min(1, level / 100));
-  if (type === 'rain') return norm * norm * 0.18 + norm * 0.05;
-  if (type === 'highway') return norm * norm * 0.14 + norm * 0.04;
-  return norm * norm * 0.09 + norm * 0.025;
-}
-
 function createCarEngine(ctx, sourceNode, initialParams) {
-  const dryGain = ctx.createGain();
-  const wetGain = ctx.createGain();
-  const wetTrim = ctx.createGain();
+  const dryGain = ctx.createGain(), wetGain = ctx.createGain(), wetTrim = ctx.createGain();
   wetTrim.gain.value = 0.6;
 
   const subHPF = ctx.createBiquadFilter(); subHPF.type = 'highpass'; subHPF.Q.value = 0.71;
@@ -417,94 +546,69 @@ function createCarEngine(ctx, sourceNode, initialParams) {
   const speakerShaper = ctx.createWaveShaper(); speakerShaper.oversample = '4x';
   const rattleFilter = ctx.createBiquadFilter(); rattleFilter.type = 'bandpass'; rattleFilter.frequency.value = 115; rattleFilter.Q.value = 1.4;
   const rattleShaper = ctx.createWaveShaper(); rattleShaper.oversample = '2x';
-  const rattleGain = ctx.createGain();
-  const speakerSum = ctx.createGain();
+  const rattleGain = ctx.createGain(), speakerSum = ctx.createGain();
   const speakerLPF = ctx.createBiquadFilter(); speakerLPF.type = 'lowpass'; speakerLPF.Q.value = 0.68;
 
-  const splitter = ctx.createChannelSplitter(2);
-  const merger = ctx.createChannelMerger(2);
-  const delayL = ctx.createDelay(0.05);
-  const delayR = ctx.createDelay(0.05);
-  const gLL = ctx.createGain(), gLR = ctx.createGain(), gRL = ctx.createGain(), gRR = ctx.createGain();
+  const splitter = ctx.createChannelSplitter(2), merger = ctx.createChannelMerger(2);
+  const gDL = ctx.createGain(), gDR = ctx.createGain(), gCLR = ctx.createGain(), gCRL = ctx.createGain();
 
   const convolver = ctx.createConvolver();
   const irTone = ctx.createBiquadFilter(); irTone.type = 'lowpass'; irTone.Q.value = 0.65;
-  const irDirect = ctx.createGain(), irSend = ctx.createGain(), irReturn = ctx.createGain();
-  const cabinBus = ctx.createGain();
+  const irDirect = ctx.createGain(), irSend = ctx.createGain(), irReturn = ctx.createGain(), cabinBus = ctx.createGain();
 
   const micHPF = ctx.createBiquadFilter(); micHPF.type = 'highpass'; micHPF.Q.value = 0.71;
   const micBox = ctx.createBiquadFilter(); micBox.type = 'peaking'; micBox.Q.value = 1.05;
   const micPresence = ctx.createBiquadFilter(); micPresence.type = 'peaking';
   const micLPF = ctx.createBiquadFilter(); micLPF.type = 'lowpass'; micLPF.Q.value = 0.68;
 
-  const wSplit = ctx.createChannelSplitter(2);
-  const wMerge = ctx.createChannelMerger(2);
+  const wSplit = ctx.createChannelSplitter(2), wMerge = ctx.createChannelMerger(2);
   const msLL = ctx.createGain(), msLR = ctx.createGain(), msRL = ctx.createGain(), msRR = ctx.createGain();
-
   const micComp = ctx.createDynamicsCompressor(); micComp.knee.value = 16;
   const micMakeup = ctx.createGain();
-  const ambienceGain = ctx.createGain(); ambienceGain.gain.value = 0;
 
+  const ambienceGain = ctx.createGain(); ambienceGain.gain.value = 0;
+  const thunderGain = ctx.createGain(); thunderGain.gain.value = 0;
   const master = ctx.createGain();
   const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -1.0;
-  limiter.knee.value = 6;
-  limiter.ratio.value = 10;
-  limiter.attack.value = 0.005;
-  limiter.release.value = 0.14;
+  limiter.threshold.value = -1.0; limiter.knee.value = 6; limiter.ratio.value = 10; limiter.attack.value = 0.005; limiter.release.value = 0.14;
 
-  // Wire graph
   sourceNode.connect(dryGain); dryGain.connect(master);
-  sourceNode.connect(wetTrim);
-  wetTrim.connect(subHPF);
-  subHPF.connect(bassShelf);
-  bassShelf.connect(bassPeak);
-  bassPeak.connect(doorWarmth);
-  doorWarmth.connect(crossoverDip);
-  crossoverDip.connect(dashRes);
+  sourceNode.connect(wetTrim); wetTrim.connect(subHPF);
+  subHPF.connect(bassShelf); bassShelf.connect(bassPeak); bassPeak.connect(doorWarmth);
+  doorWarmth.connect(crossoverDip); crossoverDip.connect(dashRes);
   dashRes.connect(speakerShaper); speakerShaper.connect(speakerSum);
   bassPeak.connect(rattleFilter); rattleFilter.connect(rattleShaper); rattleShaper.connect(rattleGain); rattleGain.connect(speakerSum);
   speakerSum.connect(speakerLPF);
 
   speakerLPF.connect(splitter);
-  splitter.connect(delayL, 0); splitter.connect(delayR, 1);
-  delayL.connect(gLL); delayL.connect(gLR);
-  delayR.connect(gRL); delayR.connect(gRR);
-  gLL.connect(merger, 0, 0); gRL.connect(merger, 0, 0);
-  gLR.connect(merger, 0, 1); gRR.connect(merger, 0, 1);
+  splitter.connect(gDL, 0); splitter.connect(gCLR, 0);
+  splitter.connect(gCRL, 1); splitter.connect(gDR, 1);
+  gDL.connect(merger, 0, 0); gCRL.connect(merger, 0, 0);
+  gCLR.connect(merger, 0, 1); gDR.connect(merger, 0, 1);
 
   merger.connect(irDirect); irDirect.connect(cabinBus);
   merger.connect(irSend); irSend.connect(convolver); convolver.connect(irTone); irTone.connect(irReturn); irReturn.connect(cabinBus);
-  ambienceGain.connect(cabinBus);
 
-  cabinBus.connect(micHPF);
-  micHPF.connect(micBox);
-  micBox.connect(micPresence);
-  micPresence.connect(micLPF);
+  cabinBus.connect(micHPF); micHPF.connect(micBox); micBox.connect(micPresence); micPresence.connect(micLPF);
   micLPF.connect(wSplit);
-  wSplit.connect(msLL, 0); wSplit.connect(msLR, 0);
-  wSplit.connect(msRL, 1); wSplit.connect(msRR, 1);
-  msLL.connect(wMerge, 0, 0); msRL.connect(wMerge, 0, 0);
-  msLR.connect(wMerge, 0, 1); msRR.connect(wMerge, 0, 1);
-  wMerge.connect(micComp);
-  micComp.connect(micMakeup);
-  micMakeup.connect(wetGain);
+  wSplit.connect(msLL, 0); wSplit.connect(msLR, 0); wSplit.connect(msRL, 1); wSplit.connect(msRR, 1);
+  msLL.connect(wMerge, 0, 0); msRL.connect(wMerge, 0, 0); msLR.connect(wMerge, 0, 1); msRR.connect(wMerge, 0, 1);
+  wMerge.connect(micComp); micComp.connect(micMakeup); micMakeup.connect(wetGain);
   wetGain.connect(master);
+  ambienceGain.connect(master);
+  thunderGain.connect(master);
+  master.connect(limiter); limiter.connect(ctx.destination);
 
-  master.connect(limiter);
-  limiter.connect(ctx.destination);
-
-  let lastSize = -1, lastSeat = '', lastDrive = -1;
-  let ambSrc = null, ambType = 'none';
+  let lastSize = -1, lastDrive = -1;
+  let ambSrc = null, ambType = 'none', thunderSrc = null, thunderBuf = null;
   const ambCache = new Map();
 
   function applyParams(p) {
     const now = ctx.currentTime;
-    const seat = SEAT_POSITIONS[p.seatPosition] || SEAT_POSITIONS.driver;
     const mic = MIC_PROFILES[p.micCharacter] || MIC_PROFILES.phone;
 
     subHPF.frequency.setTargetAtTime(29 + (1 - p.cabinSize / 100) * 18, now, 0.03);
-    const effBass = Math.min(10.5, p.bassBoost * 0.78 + seat.bassBonus);
+    const effBass = Math.min(10.5, p.bassBoost * 0.78);
     bassShelf.frequency.setTargetAtTime(p.bassFreq * 1.45, now, 0.03);
     bassShelf.gain.setTargetAtTime(effBass * 0.44, now, 0.03);
     bassPeak.frequency.setTargetAtTime(p.bassFreq, now, 0.03);
@@ -522,21 +626,18 @@ function createCarEngine(ctx, sourceNode, initialParams) {
       lastDrive = drive;
     }
     rattleGain.gain.setTargetAtTime(drive * drive * 0.065, now, 0.03);
-    speakerLPF.frequency.setTargetAtTime(Math.max(4200, p.speakerCutoff + seat.hfTrim), now, 0.03);
+    speakerLPF.frequency.setTargetAtTime(Math.max(4200, p.speakerCutoff), now, 0.03);
 
-    delayL.delayTime.setTargetAtTime(seat.leftDelayMs / 1000, now, 0.03);
-    delayR.delayTime.setTargetAtTime(seat.rightDelayMs / 1000, now, 0.03);
-    const cross = (p.cabinBleed / 100) * 0.28;
+    const cross = (p.cabinBleed / 100) * 0.25;
     const direct = 1 - cross * 0.45;
-    gLL.gain.setTargetAtTime(direct * seat.leftGain, now, 0.03);
-    gRR.gain.setTargetAtTime(direct * seat.rightGain, now, 0.03);
-    gLR.gain.setTargetAtTime(cross * seat.leftGain, now, 0.03);
-    gRL.gain.setTargetAtTime(cross * seat.rightGain, now, 0.03);
+    gDL.gain.setTargetAtTime(direct, now, 0.03);
+    gDR.gain.setTargetAtTime(direct, now, 0.03);
+    gCLR.gain.setTargetAtTime(cross, now, 0.03);
+    gCRL.gain.setTargetAtTime(cross, now, 0.03);
 
-    if (Math.abs(p.cabinSize - lastSize) > 2 || p.seatPosition !== lastSeat) {
-      convolver.buffer = createCarImpulseResponse(ctx, p.cabinSize, seat.reverbScale);
+    if (Math.abs(p.cabinSize - lastSize) > 2) {
+      convolver.buffer = createCarImpulseResponse(ctx, p.cabinSize);
       lastSize = p.cabinSize;
-      lastSeat = p.seatPosition;
     }
     const sizeNorm = p.cabinSize / 100;
     irTone.frequency.setTargetAtTime(4200 + sizeNorm * 2800, now, 0.03);
@@ -552,13 +653,10 @@ function createCarEngine(ctx, sourceNode, initialParams) {
     micPresence.Q.setTargetAtTime(mic.presenceQ, now, 0.03);
     micLPF.frequency.setTargetAtTime(mic.lowpassFreq, now, 0.03);
 
-    const width = Math.max(0.18, Math.min(1, mic.stereoWidth * (1 - (p.cabinBleed / 100) * 0.32)));
-    const keep = 0.5 * (1 + width);
-    const blend = 0.5 * (1 - width);
-    msLL.gain.setTargetAtTime(keep, now, 0.03);
-    msLR.gain.setTargetAtTime(blend, now, 0.03);
-    msRL.gain.setTargetAtTime(blend, now, 0.03);
-    msRR.gain.setTargetAtTime(keep, now, 0.03);
+    const width = Math.max(0.28, Math.min(1, mic.stereoWidth * (1 - (p.cabinBleed / 100) * 0.25)));
+    const keep = 0.5 * (1 + width), blend = 0.5 * (1 - width);
+    msLL.gain.setTargetAtTime(keep, now, 0.03); msLR.gain.setTargetAtTime(blend, now, 0.03);
+    msRL.gain.setTargetAtTime(blend, now, 0.03); msRR.gain.setTargetAtTime(keep, now, 0.03);
 
     const comp = p.micCompression / 100;
     micComp.threshold.setTargetAtTime(-8 - comp * 18, now, 0.03);
@@ -573,36 +671,36 @@ function createCarEngine(ctx, sourceNode, initialParams) {
     master.gain.setTargetAtTime(p.outputGain, now, 0.03);
 
     if (p.ambienceType === 'none' || p.ambienceLevel <= 0) {
-      ambienceGain.gain.setTargetAtTime(0, now, 0.08);
+      ambienceGain.gain.setTargetAtTime(0, now, 0.1);
     } else {
       if (ambType !== p.ambienceType || !ambSrc) {
-        if (ambSrc) {
-          try { ambSrc.stop(); ambSrc.disconnect(); } catch {}
-          ambSrc = null;
-        }
+        if (ambSrc) { try { ambSrc.stop(); ambSrc.disconnect(); } catch {} ambSrc = null; }
         let buf = ambCache.get(p.ambienceType);
-        if (buf === undefined) {
-          buf = createAmbienceBuffer(ctx, p.ambienceType);
-          ambCache.set(p.ambienceType, buf);
-        }
+        if (buf === undefined) { buf = createAmbienceBuffer(ctx, p.ambienceType); ambCache.set(p.ambienceType, buf); }
         if (buf) {
-          ambSrc = ctx.createBufferSource();
-          ambSrc.buffer = buf;
-          ambSrc.loop = true;
-          ambSrc.connect(ambienceGain);
-          ambSrc.start();
-          ambType = p.ambienceType;
+          ambSrc = ctx.createBufferSource(); ambSrc.buffer = buf; ambSrc.loop = true;
+          ambSrc.connect(ambienceGain); ambSrc.start(); ambType = p.ambienceType;
         }
       }
-      ambienceGain.gain.setTargetAtTime(ambienceGainFor(p.ambienceType, p.ambienceLevel), now, 0.14);
+      ambienceGain.gain.setTargetAtTime(ambienceGainFor(p.ambienceType, p.ambienceLevel), now, 0.16);
+    }
+
+    const tLvl = Number(p.thunderLevel || 0);
+    if (tLvl <= 0) {
+      thunderGain.gain.setTargetAtTime(0, now, 0.14);
+    } else {
+      if (!thunderSrc) {
+        if (!thunderBuf) thunderBuf = createThunderBuffer(ctx);
+        thunderSrc = ctx.createBufferSource(); thunderSrc.buffer = thunderBuf; thunderSrc.loop = true;
+        thunderSrc.connect(thunderGain); thunderSrc.start();
+      }
+      thunderGain.gain.setTargetAtTime(thunderGainFor(tLvl), now, 0.18);
     }
   }
 
   function dispose() {
-    if (ambSrc) {
-      try { ambSrc.stop(); ambSrc.disconnect(); } catch {}
-      ambSrc = null;
-    }
+    if (ambSrc) { try { ambSrc.stop(); ambSrc.disconnect(); } catch {} ambSrc = null; }
+    if (thunderSrc) { try { thunderSrc.stop(); thunderSrc.disconnect(); } catch {} thunderSrc = null; }
   }
 
   applyParams(initialParams);
@@ -610,75 +708,42 @@ function createCarEngine(ctx, sourceNode, initialParams) {
 }
 
 async function stopCapture() {
-  if (engine) {
-    engine.dispose();
-    engine = null;
-  }
-  if (activeStream) {
-    activeStream.getTracks().forEach((t) => t.stop());
-    activeStream = null;
-  }
-  if (activeCtx) {
-    try { await activeCtx.close(); } catch {}
-    activeCtx = null;
-  }
+  if (engine) { engine.dispose(); engine = null; }
+  if (activeStream) { activeStream.getTracks().forEach((t) => t.stop()); activeStream = null; }
+  if (activeCtx) { try { await activeCtx.close(); } catch {} activeCtx = null; }
 }
 
 async function startCapture(streamId, params) {
   await stopCapture();
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      mandatory: {
-        chromeMediaSource: 'tab',
-        chromeMediaSourceId: streamId,
-      },
-    },
+    audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: streamId } },
     video: false,
   });
   const ctx = new AudioContext();
-  if (ctx.state === 'suspended') {
-    await ctx.resume();
-  }
+  if (ctx.state === 'suspended') await ctx.resume();
   const source = ctx.createMediaStreamSource(stream);
   engine = createCarEngine(ctx, source, params);
   activeStream = stream;
   activeCtx = ctx;
-
   stream.getAudioTracks().forEach((track) => {
     track.addEventListener('ended', () => {
-      stopCapture().then(() => {
-        chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOPPED' }).catch(() => {});
-      });
+      stopCapture().then(() => chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOPPED' }).catch(() => {}));
     });
   });
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.target !== 'offscreen') return false;
-
   (async () => {
     try {
-      if (msg.type === 'START_CAPTURE') {
-        await startCapture(msg.streamId, msg.params);
-        sendResponse({ ok: true });
-        return;
-      }
-      if (msg.type === 'STOP_CAPTURE') {
-        await stopCapture();
-        sendResponse({ ok: true });
-        return;
-      }
-      if (msg.type === 'UPDATE_PARAMS') {
-        if (engine) engine.applyParams(msg.params);
-        sendResponse({ ok: true });
-        return;
-      }
+      if (msg.type === 'START_CAPTURE') { await startCapture(msg.streamId, msg.params); sendResponse({ ok: true }); return; }
+      if (msg.type === 'STOP_CAPTURE') { await stopCapture(); sendResponse({ ok: true }); return; }
+      if (msg.type === 'UPDATE_PARAMS') { if (engine) engine.applyParams(msg.params); sendResponse({ ok: true }); return; }
       sendResponse({ ok: false, error: 'Unknown offscreen command.' });
     } catch (err) {
       sendResponse({ ok: false, error: err?.message || String(err) });
     }
   })();
-
   return true;
 });
 `;
@@ -707,9 +772,7 @@ function buildPopupHtml(): string {
       <p id="errorBox" class="error hidden"></p>
 
       <section class="section">
-        <div class="label-row">
-          <span class="section-label">Car Preset</span>
-        </div>
+        <span class="section-label">Cabin Preset</span>
         <div id="presetGrid" class="preset-grid"></div>
       </section>
 
@@ -719,32 +782,36 @@ function buildPopupHtml(): string {
             <label class="field-label" for="micSelect">Microphone</label>
             <select id="micSelect">
               <option value="phone">Smartphone</option>
-              <option value="dashcam">Dashcam MEMS</option>
-              <option value="voicememo">Voice Memo</option>
-              <option value="condenser">Field Recorder</option>
+              <option value="voicememo">Warm Memo</option>
+              <option value="condenser">Studio Field Mic</option>
             </select>
           </div>
           <div>
-            <label class="field-label" for="seatSelect">Seat</label>
-            <select id="seatSelect">
-              <option value="driver">Driver</option>
-              <option value="passenger">Passenger</option>
-              <option value="backseat">Backseat</option>
+            <label class="field-label" for="ambienceSelect">Background Vibe</label>
+            <select id="ambienceSelect">
+              <option value="none">Off</option>
+              <option value="rain">Soft Rain</option>
+              <option value="thunderstorm">Rain &amp; Thunder</option>
+              <option value="wipers">Rain &amp; Wipers</option>
+              <option value="city-rain">City Rain</option>
+              <option value="highway">Night Highway</option>
+              <option value="coastal">Coastal Waves</option>
+              <option value="summer-night">Summer Crickets</option>
+              <option value="parked">Idle Cabin</option>
             </select>
           </div>
-        </div>
-        <div class="row-1">
-          <label class="field-label" for="ambienceSelect">Cabin Ambience</label>
-          <select id="ambienceSelect">
-            <option value="none">Off</option>
-            <option value="parked">Idle Hum</option>
-            <option value="highway">Highway Road</option>
-            <option value="rain">Rain on Roof</option>
-          </select>
         </div>
       </section>
 
       <section class="section sliders">
+        <div class="slider-item">
+          <div class="slider-head"><span>Vibe Level</span><span id="valAmb" class="val"></span></div>
+          <input id="ambienceLevel" type="range" min="0" max="100" step="1" />
+        </div>
+        <div class="slider-item">
+          <div class="slider-head"><span>Distant Thunder</span><span id="valThunder" class="val"></span></div>
+          <input id="thunderLevel" type="range" min="0" max="100" step="1" />
+        </div>
         <div class="slider-item">
           <div class="slider-head"><span>Cabin Bass</span><span id="valBass" class="val"></span></div>
           <input id="bassBoost" type="range" min="0" max="14" step="0.5" />
@@ -754,16 +821,8 @@ function buildPopupHtml(): string {
           <input id="cabinSize" type="range" min="0" max="100" step="1" />
         </div>
         <div class="slider-item">
-          <div class="slider-head"><span>Cone Drive &amp; Rattle</span><span id="valDrive" class="val"></span></div>
+          <div class="slider-head"><span>Cone Warmth</span><span id="valDrive" class="val"></span></div>
           <input id="speakerDrive" type="range" min="0" max="100" step="1" />
-        </div>
-        <div class="slider-item">
-          <div class="slider-head"><span>Mic AGC Pumping</span><span id="valComp" class="val"></span></div>
-          <input id="micCompression" type="range" min="0" max="100" step="1" />
-        </div>
-        <div class="slider-item">
-          <div class="slider-head"><span>Ambience Level</span><span id="valAmb" class="val"></span></div>
-          <input id="ambienceLevel" type="range" min="0" max="100" step="1" />
         </div>
         <div class="slider-item">
           <div class="slider-head"><span>Effect Mix</span><span id="valMix" class="val"></span></div>
@@ -789,7 +848,7 @@ function buildPopupCss(): string {
 }
 
 body {
-  width: 340px;
+  width: 344px;
   background: #0e1012;
   color: #eceef0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -800,7 +859,7 @@ body {
   padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 13px;
 }
 
 .topbar {
@@ -818,7 +877,6 @@ body {
 .status {
   font-size: 11px;
   color: #9aa2ac;
-  font-variant-numeric: tabular-nums;
 }
 
 .status.active {
@@ -836,18 +894,10 @@ body {
   font-weight: 600;
   font-size: 13px;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.power-btn:hover {
-  background: #232830;
-}
-
-.power-btn.active {
-  background: #e59a38;
-  color: #0e1012;
-  border-color: #e59a38;
-}
+.power-btn:hover { background: #232830; }
+.power-btn.active { background: #e59a38; color: #0e1012; border-color: #e59a38; }
 
 .error {
   font-size: 11px;
@@ -857,10 +907,7 @@ body {
   border-radius: 6px;
   padding: 8px 10px;
 }
-
-.hidden {
-  display: none;
-}
+.hidden { display: none; }
 
 .section {
   border-top: 1px solid #22262c;
@@ -899,15 +946,8 @@ body {
   text-overflow: ellipsis;
 }
 
-.preset-btn:hover {
-  border-color: #3f4651;
-}
-
-.preset-btn.selected {
-  border-color: #e59a38;
-  color: #fce7c3;
-  background: rgba(229, 154, 56, 0.12);
-}
+.preset-btn:hover { border-color: #3f4651; }
+.preset-btn.selected { border-color: #e59a38; color: #fce7c3; background: rgba(229, 154, 56, 0.12); }
 
 .row-2 {
   display: grid;
@@ -926,13 +966,9 @@ select {
   outline: none;
 }
 
-select:focus {
-  border-color: #e59a38;
-}
+select:focus { border-color: #e59a38; }
 
-.sliders {
-  gap: 10px;
-}
+.sliders { gap: 9px; }
 
 .slider-head {
   display: flex;
@@ -963,7 +999,7 @@ function buildPopupJs(defaultParams: CarAudioParams, defaultPresetId: string): s
     params: p.params,
   }));
 
-  return `// CabinMic Extension Popup Controller
+  return `// CabinMic Extension Popup Controller (v1.2.0)
 const PRESETS = ${JSON.stringify(compactPresets, null, 2)};
 
 let state = {
@@ -979,30 +1015,25 @@ const els = {
   errorBox: document.getElementById('errorBox'),
   presetGrid: document.getElementById('presetGrid'),
   micSelect: document.getElementById('micSelect'),
-  seatSelect: document.getElementById('seatSelect'),
   ambienceSelect: document.getElementById('ambienceSelect'),
+  ambienceLevel: document.getElementById('ambienceLevel'),
+  thunderLevel: document.getElementById('thunderLevel'),
   bassBoost: document.getElementById('bassBoost'),
   cabinSize: document.getElementById('cabinSize'),
   speakerDrive: document.getElementById('speakerDrive'),
-  micCompression: document.getElementById('micCompression'),
-  ambienceLevel: document.getElementById('ambienceLevel'),
   mix: document.getElementById('mix'),
   outputGain: document.getElementById('outputGain'),
+  valAmb: document.getElementById('valAmb'),
+  valThunder: document.getElementById('valThunder'),
   valBass: document.getElementById('valBass'),
   valSize: document.getElementById('valSize'),
   valDrive: document.getElementById('valDrive'),
-  valComp: document.getElementById('valComp'),
-  valAmb: document.getElementById('valAmb'),
   valMix: document.getElementById('valMix'),
   valGain: document.getElementById('valGain'),
 };
 
 function showError(msg) {
-  if (!msg) {
-    els.errorBox.classList.add('hidden');
-    els.errorBox.textContent = '';
-    return;
-  }
+  if (!msg) { els.errorBox.classList.add('hidden'); els.errorBox.textContent = ''; return; }
   els.errorBox.textContent = msg;
   els.errorBox.classList.remove('hidden');
 }
@@ -1028,22 +1059,21 @@ function renderPresets() {
 function syncInputs() {
   const p = state.params;
   els.micSelect.value = p.micCharacter;
-  els.seatSelect.value = p.seatPosition;
   els.ambienceSelect.value = p.ambienceType;
 
+  els.ambienceLevel.value = p.ambienceLevel;
+  els.thunderLevel.value = p.thunderLevel || 0;
   els.bassBoost.value = p.bassBoost;
   els.cabinSize.value = p.cabinSize;
   els.speakerDrive.value = p.speakerDrive;
-  els.micCompression.value = p.micCompression;
-  els.ambienceLevel.value = p.ambienceLevel;
   els.mix.value = p.mix;
   els.outputGain.value = p.outputGain;
 
+  els.valAmb.textContent = Math.round(p.ambienceLevel) + '%';
+  els.valThunder.textContent = Math.round(p.thunderLevel || 0) + '%';
   els.valBass.textContent = '+' + Number(p.bassBoost).toFixed(1) + ' dB';
   els.valSize.textContent = Math.round(p.cabinSize) + '%';
   els.valDrive.textContent = Math.round(p.speakerDrive) + '%';
-  els.valComp.textContent = Math.round(p.micCompression) + '%';
-  els.valAmb.textContent = Math.round(p.ambienceLevel) + '%';
   els.valMix.textContent = Math.round(p.mix) + '%';
   els.valGain.textContent = Math.round(p.outputGain * 100) + '%';
 
@@ -1060,11 +1090,7 @@ function syncInputs() {
 }
 
 function pushParams() {
-  chrome.runtime.sendMessage({
-    type: 'UPDATE_PARAMS',
-    params: state.params,
-    presetId: state.presetId,
-  });
+  chrome.runtime.sendMessage({ type: 'UPDATE_PARAMS', params: state.params, presetId: state.presetId });
 }
 
 function bindSlider(el, key, valEl, formatter) {
@@ -1077,24 +1103,17 @@ function bindSlider(el, key, valEl, formatter) {
   });
 }
 
+bindSlider(els.ambienceLevel, 'ambienceLevel', els.valAmb, (v) => Math.round(v) + '%');
+bindSlider(els.thunderLevel, 'thunderLevel', els.valThunder, (v) => Math.round(v) + '%');
 bindSlider(els.bassBoost, 'bassBoost', els.valBass, (v) => '+' + v.toFixed(1) + ' dB');
 bindSlider(els.cabinSize, 'cabinSize', els.valSize, (v) => Math.round(v) + '%');
 bindSlider(els.speakerDrive, 'speakerDrive', els.valDrive, (v) => Math.round(v) + '%');
-bindSlider(els.micCompression, 'micCompression', els.valComp, (v) => Math.round(v) + '%');
-bindSlider(els.ambienceLevel, 'ambienceLevel', els.valAmb, (v) => Math.round(v) + '%');
 bindSlider(els.mix, 'mix', els.valMix, (v) => Math.round(v) + '%');
 bindSlider(els.outputGain, 'outputGain', els.valGain, (v) => Math.round(v * 100) + '%');
 
 els.micSelect.addEventListener('change', () => {
   state.presetId = 'custom';
   state.params.micCharacter = els.micSelect.value;
-  renderPresets();
-  pushParams();
-});
-
-els.seatSelect.addEventListener('change', () => {
-  state.presetId = 'custom';
-  state.params.seatPosition = els.seatSelect.value;
   renderPresets();
   pushParams();
 });
@@ -1116,10 +1135,7 @@ els.toggleBtn.addEventListener('click', async () => {
       if (!res?.ok) throw new Error(res?.error || 'Could not stop capture.');
       state.activeTabId = null;
     } else {
-      const res = await chrome.runtime.sendMessage({
-        type: 'START_CAPTURE',
-        tabId: state.currentTabId,
-      });
+      const res = await chrome.runtime.sendMessage({ type: 'START_CAPTURE', tabId: state.currentTabId });
       if (!res?.ok) throw new Error(res?.error || 'Could not capture this tab.');
       state.activeTabId = res.activeTabId;
     }
@@ -1134,7 +1150,6 @@ els.toggleBtn.addEventListener('click', async () => {
 (async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   state.currentTabId = tab?.id ?? null;
-
   const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
   if (res?.ok) {
     state.activeTabId = res.activeTabId;
@@ -1148,39 +1163,19 @@ els.toggleBtn.addEventListener('click', async () => {
 }
 
 function buildReadmeMd(presetName: string): string {
-  return `# CabinMic — Car Speaker & Cabin Mic Chrome Extension
+  return `# CabinMic — Car Audio & Vibe Chrome Extension (v1.2.0)
 
-This Chrome extension (Manifest V3) captures audio from any browser tab and runs it in real time through a Web Audio DSP chain that simulates **car door speakers inside a small glass cabin recorded with a microphone**.
+Transforms any browser tab audio into balanced stereo car speakers with realistic cabin reflections and layered background vibes (soft rain, heavy thunderstorm, windshield wipers, city rain, night highway, coastal waves, summer night crickets, and an independent distant thunder slider).
 
 **Baked-in default preset:** ${presetName}
 
-## How to Install in Google Chrome
+## Install in Chrome
 
-1. Unzip this archive to a permanent folder on your computer (for example, \`Documents/CabinMic\`).
+1. Unzip this file to a permanent folder on your computer.
 2. Open Chrome and go to \`chrome://extensions\`.
-3. Enable **Developer mode** using the toggle in the top-right corner.
-4. Click **Load unpacked** and select the unzipped folder containing \`manifest.json\`.
-5. Pin **CabinMic** from the puzzle-piece extensions menu for quick access.
-
-## How to Use
-
-1. Open any tab playing audio (YouTube, Spotify Web, SoundCloud, Bandcamp, podcasts, etc.).
-2. Click the **CabinMic** icon in your toolbar.
-3. Click **Enable on This Tab**.
-4. Switch car presets, microphone capsules, seat positions, or cabin ambience (idle hum, highway road rumble, or rain on the roof).
-
-## Signal Chain
-
-1. **Car Door Speaker Physics**: Sub-sonic roll-off, pressurized cabin bass resonance, boxy door-panel EQ, off-axis high-frequency roll-off, and subtle paper-cone / door-trim saturation.
-2. **Seat Perspective**: Authentic micro-delays and stereo glass crossfeed for Driver, Passenger, or Backseat mic placement.
-3. **Cabin Impulse Response**: Synthetic early reflections (2.6–42 ms) off windshield, side glass, dashboard, and roof liner with a plush damped decay tail.
-4. **Microphone Recording Stage**: Selectable capsule curves (Smartphone, Dashcam MEMS, Voice Memo, Field Recorder), stereo narrowing, and real AGC/limiter pumping.
-5. **Procedural Ambience**: Synthesized idle hum, highway tire rumble, or rain on roof mixed inside the cabin before hitting the mic.
-
-## Notes
-
-- Chrome restricts \`tabCapture\` on internal browser pages (\`chrome://\`, Chrome Web Store).
-- If you reload the extension while a tab is active, refresh the tab and click **Enable on This Tab** again.
+3. Enable **Developer mode** (top right).
+4. Click **Load unpacked** and select the folder containing \`manifest.json\`.
+5. Pin **CabinMic** in your toolbar.
 `;
 }
 
@@ -1189,7 +1184,7 @@ export function buildExtensionFiles(params: CarAudioParams, presetId: string, pr
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 configuration with tabCapture, offscreen, storage, and activeTab permissions.',
+      description: 'Manifest V3 configuration (v1.2.0) with tabCapture, offscreen, storage, and activeTab permissions.',
       content: buildManifestJson(),
     },
     {
@@ -1201,37 +1196,37 @@ export function buildExtensionFiles(params: CarAudioParams, presetId: string, pr
     {
       path: 'offscreen.html',
       language: 'html',
-      description: 'Minimal offscreen host document allowing uninterrupted Web Audio processing in Manifest V3.',
+      description: 'Minimal offscreen host document for uninterrupted Web Audio processing.',
       content: buildOffscreenHtml(),
     },
     {
       path: 'offscreen.js',
       language: 'javascript',
-      description: 'Complete car speaker, cabin impulse response, mic capsule, AGC, and ambience DSP engine.',
+      description: 'Balanced stereo car speaker DSP engine plus 8 synthesized ambience scenes and rolling thunder layer.',
       content: buildOffscreenJs(),
     },
     {
       path: 'popup.html',
       language: 'html',
-      description: 'Toolbar popup interface with one-click tab activation, presets, and acoustic controls.',
+      description: 'Popup UI with one-click activation, vibe selector, distant thunder slider, and car speaker controls.',
       content: buildPopupHtml(),
     },
     {
       path: 'popup.css',
       language: 'css',
-      description: 'Dark anodized automotive styling matching the CabinMic audition studio.',
+      description: 'Dark anodized styling matching the CabinMic studio.',
       content: buildPopupCss(),
     },
     {
       path: 'popup.js',
       language: 'javascript',
-      description: 'Popup state synchronization with chrome.storage.local and real-time DSP parameter updates.',
+      description: 'Popup state synchronization with chrome.storage.local and real-time DSP updates.',
       content: buildPopupJs(params, presetId),
     },
     {
       path: 'README.md',
       language: 'markdown',
-      description: 'Step-by-step installation guide and signal chain documentation.',
+      description: 'Quick install instructions for Chrome.',
       content: buildReadmeMd(presetName),
     },
   ];
@@ -1242,9 +1237,7 @@ async function renderExtensionIconBlob(size: number): Promise<Blob> {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Could not initialize canvas context for icon rendering.');
-  }
+  if (!ctx) throw new Error('Could not initialize canvas context for icon rendering.');
 
   const r = size * 0.22;
   ctx.fillStyle = '#121518';
@@ -1252,7 +1245,6 @@ async function renderExtensionIconBlob(size: number): Promise<Blob> {
   ctx.roundRect(0, 0, size, size, r);
   ctx.fill();
 
-  // Subtle rim border
   ctx.strokeStyle = '#2B3139';
   ctx.lineWidth = Math.max(1, size * 0.04);
   ctx.beginPath();
@@ -1262,20 +1254,17 @@ async function renderExtensionIconBlob(size: number): Promise<Blob> {
   const cx = size / 2;
   const cy = size / 2;
 
-  // Outer amber acoustic ring
   ctx.strokeStyle = '#E59A38';
   ctx.lineWidth = Math.max(1.5, size * 0.075);
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.31, -Math.PI * 0.72, Math.PI * 0.72);
   ctx.stroke();
 
-  // Speaker cone ring
   ctx.fillStyle = '#1F242B';
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.22, 0, Math.PI * 2);
   ctx.fill();
 
-  // Center dust cap
   ctx.fillStyle = '#E59A38';
   ctx.beginPath();
   ctx.arc(cx, cy, size * 0.09, 0, Math.PI * 2);
@@ -1292,17 +1281,13 @@ async function renderExtensionIconBlob(size: number): Promise<Blob> {
 export async function downloadExtensionZip(params: CarAudioParams, presetId: string, presetName: string): Promise<void> {
   const zip = new JSZip();
   const files = buildExtensionFiles(params, presetId, presetName);
-
-  for (const file of files) {
-    zip.file(file.path, file.content);
-  }
+  for (const file of files) zip.file(file.path, file.content);
 
   const [icon16, icon48, icon128] = await Promise.all([
     renderExtensionIconBlob(16),
     renderExtensionIconBlob(48),
     renderExtensionIconBlob(128),
   ]);
-
   zip.file('icons/icon16.png', icon16);
   zip.file('icons/icon48.png', icon48);
   zip.file('icons/icon128.png', icon128);
