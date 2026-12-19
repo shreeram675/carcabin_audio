@@ -14,7 +14,7 @@ function buildManifestJson(): string {
     {
       manifest_version: 3,
       name: 'CabinMic — Car Audio & Vibe Studio',
-      version: '1.5.0',
+      version: '1.5.1',
       description:
         'Ultra-realistic dual-way car speaker DSP with head-shadowed stereo crosstalk, tight cabin IR, glass-filtered rain/thunder/highway vibes, and silent-when-paused gating across all Chrome tabs.',
       permissions: ['storage', 'tabCapture', 'offscreen', 'activeTab', 'scripting'],
@@ -51,7 +51,7 @@ function buildManifestJson(): string {
 }
 
 function buildDspCoreJs(): string {
-  return `// CabinMic Shared Web Audio DSP Core (v1.5.0)
+  return `// CabinMic Shared Web Audio DSP Core (v1.5.1)
 // Dual-way door-woofer + delayed windshield-tweeter crossover, head-shadowed symmetrical
 // stereo crosstalk, physically-modeled tight cabin RT60 IR (normalize=false),
 // exterior-to-cabin glass-filtered ambience, and strict signal-gated silence when paused.
@@ -631,10 +631,42 @@ function buildDspCoreJs(): string {
       params = { ...params, ...(p || {}) };
       const now = ctx.currentTime;
       const mic = MIC_PROFILES[params.micCharacter] || MIC_PROFILES.phone;
-      const sizeNorm = Math.max(0, Math.min(1, params.cabinSize / 100));
+      const num = (v, fallback) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : fallback;
+      };
+      const cabinSize = Math.max(0, Math.min(100, num(params.cabinSize, 74)));
+      const bassBoost = Math.max(0, Math.min(14, num(params.bassBoost, 5.2)));
+      const bassFreq = Math.max(40, Math.min(120, num(params.bassFreq, 54)));
+      const cabinBoxiness = Math.max(0, Math.min(100, num(params.cabinBoxiness, 18)));
+      const speakerDrive = Math.max(0, Math.min(100, num(params.speakerDrive, 9)));
+      const speakerCutoff = Math.max(5800, Math.min(18000, num(params.speakerCutoff, 14800)));
+      const cabinBleed = Math.max(0, Math.min(100, num(params.cabinBleed, 36)));
+      const micCompression = Math.max(0, Math.min(100, num(params.micCompression, 22)));
+      const ambienceLevel = Math.max(0, Math.min(100, num(params.ambienceLevel, 0)));
+      const thunderLevel = Math.max(0, Math.min(100, num(params.thunderLevel, 0)));
+      const mix = Math.max(0, Math.min(100, num(params.mix, 100)));
+      const outputGain = Math.max(0.1, Math.min(1.8, num(params.outputGain, 1.0)));
+
+      params = {
+        ...params,
+        cabinSize,
+        bassBoost,
+        bassFreq,
+        cabinBoxiness,
+        speakerDrive,
+        speakerCutoff,
+        cabinBleed,
+        micCompression,
+        ambienceLevel,
+        thunderLevel,
+        mix,
+        outputGain,
+      };
+      const sizeNorm = cabinSize / 100;
 
       subHPF.frequency.setTargetAtTime(26 + (1 - sizeNorm) * 16, now, 0.03);
-      const effBass = Math.min(10.0, params.bassBoost * 0.76);
+      const effBass = Math.min(10.0, bassBoost * 0.76);
       bassShelf.frequency.setTargetAtTime(params.bassFreq * 1.65, now, 0.03);
       bassShelf.gain.setTargetAtTime(effBass * 0.48, now, 0.03);
       bassPeak.frequency.setTargetAtTime(params.bassFreq, now, 0.03);
@@ -745,7 +777,7 @@ function buildDspCoreJs(): string {
 }
 
 function buildContentJs(defaultParams: CarAudioParams): string {
-  return `// CabinMic All-Tabs Content Script (v1.5.0)
+  return `// CabinMic All-Tabs Content Script (v1.5.1)
 // Automatically hooks <audio> and <video> elements across every tab and frame.
 // Synced with your Chrome account via chrome.storage.sync.
 // Keeps ambience & thunder completely silent whenever media is paused or quiet.
@@ -765,8 +797,12 @@ function buildContentJs(defaultParams: CarAudioParams): string {
   const hookedElements = new WeakMap();
   const activeElements = new Set();
 
-  function getStorageArea() {
-    return chrome.storage && chrome.storage.sync ? chrome.storage.sync : chrome.storage.local;
+  function getLocalArea() {
+    return chrome.storage && chrome.storage.local ? chrome.storage.local : null;
+  }
+
+  function getSyncArea() {
+    return chrome.storage && chrome.storage.sync ? chrome.storage.sync : null;
   }
 
   function isLikelyCorsSafe(el) {
@@ -775,7 +811,7 @@ function buildContentJs(defaultParams: CarAudioParams): string {
       const src = el.currentSrc || el.getAttribute('src') || '';
       if (!src) return true; // MSE or <source> attached later — safe to hook on play
       if (src.startsWith('blob:') || src.startsWith('data:') || src.startsWith('mediastream:')) return true;
-      if (el.crossOrigin) return true;
+      if (el.getAttribute('crossorigin') !== null) return true;
       const parsed = new URL(src, location.href);
       return parsed.origin === location.origin;
     } catch {
@@ -857,6 +893,9 @@ function buildContentJs(defaultParams: CarAudioParams): string {
 
       el.addEventListener('play', onStateChange);
       el.addEventListener('playing', onStateChange);
+      el.addEventListener('canplay', onStateChange);
+      el.addEventListener('loadeddata', onStateChange);
+      el.addEventListener('seeked', onStateChange);
       el.addEventListener('pause', onStateChange);
       el.addEventListener('ended', onStateChange);
       el.addEventListener('waiting', onStateChange);
@@ -921,20 +960,71 @@ function buildContentJs(defaultParams: CarAudioParams): string {
     scanNode(document);
   }
 
-  // Load synced global state from Chrome account storage
-  function loadInitialState() {
-    const area = getStorageArea();
-    area.get(['enabled', 'params'], (data) => {
-      globalEnabled = data && data.enabled !== undefined ? Boolean(data.enabled) : true;
-      currentParams = { ...DEFAULT_PARAMS, ...(data && data.params ? data.params : {}) };
-      if (engine) {
-        engine.applyParams(currentParams);
-        syncEnginePlaybackState();
+  function applyIncomingState(nextEnabled, nextParams) {
+    if (nextEnabled !== undefined) {
+      globalEnabled = Boolean(nextEnabled);
+    }
+    if (nextParams && typeof nextParams === 'object') {
+      currentParams = { ...DEFAULT_PARAMS, ...currentParams, ...nextParams };
+    }
+    if (globalEnabled && !tabCapturedByOffscreen) {
+      scanNode(document);
+    }
+    if (engine) {
+      engine.applyParams(currentParams);
+      if (audioCtx && audioCtx.state === 'suspended' && globalEnabled && !tabCapturedByOffscreen) {
+        for (const el of activeElements) {
+          if (el.isConnected && !el.paused) {
+            audioCtx.resume().catch(() => {});
+            break;
+          }
+        }
       }
-      if (globalEnabled && !tabCapturedByOffscreen) {
+    }
+    syncEnginePlaybackState();
+  }
+
+  // Load local fast state first, falling back to Chrome account sync storage
+  function loadInitialState() {
+    const local = getLocalArea();
+    const sync = getSyncArea();
+
+    const finishLoad = (data) => {
+      if (data && (data.enabled !== undefined || data.params)) {
+        applyIncomingState(
+          data.enabled !== undefined ? Boolean(data.enabled) : true,
+          data.params || null
+        );
+      } else if (sync && sync !== local) {
+        try {
+          sync.get(['enabled', 'params'], (syncData) => {
+            if (chrome.runtime.lastError) return;
+            applyIncomingState(
+              syncData && syncData.enabled !== undefined ? Boolean(syncData.enabled) : true,
+              syncData && syncData.params ? syncData.params : null
+            );
+          });
+        } catch {}
+      } else if (globalEnabled && !tabCapturedByOffscreen) {
         scanNode(document);
       }
-    });
+    };
+
+    if (local) {
+      try {
+        local.get(['enabled', 'params'], (data) => {
+          if (chrome.runtime.lastError) {
+            finishLoad(null);
+            return;
+          }
+          finishLoad(data);
+        });
+      } catch {
+        finishLoad(null);
+      }
+    } else {
+      finishLoad(null);
+    }
 
     try {
       chrome.runtime.sendMessage({ type: 'IS_TAB_CAPTURED' }, (res) => {
@@ -945,27 +1035,43 @@ function buildContentJs(defaultParams: CarAudioParams): string {
     } catch {}
   }
 
-  // React instantly across all open tabs when user toggles ON/OFF or adjusts sliders
+  // React immediately to storage changes (prefer local to avoid stale sync overwriting live drags)
   if (chrome.storage && chrome.storage.onChanged) {
-    chrome.storage.onChanged.addListener((changes) => {
-      if (changes.enabled) {
-        globalEnabled = Boolean(changes.enabled.newValue);
-        if (globalEnabled && !tabCapturedByOffscreen) {
-          scanNode(document);
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName === 'sync') {
+        const local = getLocalArea();
+        if (local) {
+          local.get(['enabled', 'params'], (localData) => {
+            if (localData && (localData.enabled !== undefined || localData.params)) return;
+            applyIncomingState(
+              changes.enabled ? changes.enabled.newValue : undefined,
+              changes.params && changes.params.newValue ? changes.params.newValue : null
+            );
+          });
+          return;
         }
       }
-      if (changes.params && changes.params.newValue) {
-        currentParams = { ...DEFAULT_PARAMS, ...changes.params.newValue };
-        if (engine) engine.applyParams(currentParams);
-      }
-      syncEnginePlaybackState();
+      applyIncomingState(
+        changes.enabled ? changes.enabled.newValue : undefined,
+        changes.params && changes.params.newValue ? changes.params.newValue : null
+      );
     });
   }
 
+  // React immediately to direct broadcasts from background.js (zero latency, immune to sync rate limits)
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'TAB_CAPTURE_CHANGED') {
+    if (!msg) return;
+    if (msg.type === 'TAB_CAPTURE_CHANGED') {
       tabCapturedByOffscreen = Boolean(msg.captured);
       syncEnginePlaybackState();
+      return;
+    }
+    if (msg.type === 'UPDATE_PARAMS') {
+      applyIncomingState(undefined, msg.params || null);
+      return;
+    }
+    if (msg.type === 'SET_ENABLED') {
+      applyIncomingState(Boolean(msg.enabled), null);
     }
   });
 
@@ -976,7 +1082,7 @@ function buildContentJs(defaultParams: CarAudioParams): string {
 }
 
 function buildBackgroundJs(defaultParams: CarAudioParams, defaultPresetId: string): string {
-  return `// CabinMic Manifest V3 Service Worker (v1.5.0)
+  return `// CabinMic Manifest V3 Service Worker (v1.5.1)
 // Global all-tabs mode synced across your Chrome account via chrome.storage.sync,
 // plus optional tabCapture + offscreen fallback for DRM/CORS sites (like Spotify Web).
 
@@ -985,19 +1091,83 @@ const DEFAULT_PRESET_ID = ${JSON.stringify(defaultPresetId)};
 
 let capturedTabId = null;
 const skippedMediaTabs = new Set();
+let syncWriteTimer = null;
 
-function getStorageArea() {
-  return chrome.storage && chrome.storage.sync ? chrome.storage.sync : chrome.storage.local;
+function getLocalArea() {
+  return chrome.storage && chrome.storage.local ? chrome.storage.local : null;
+}
+
+function getSyncArea() {
+  return chrome.storage && chrome.storage.sync ? chrome.storage.sync : null;
+}
+
+function scheduleSyncBackup(patch) {
+  const sync = getSyncArea();
+  if (!sync) return;
+  if (syncWriteTimer !== null) clearTimeout(syncWriteTimer);
+  syncWriteTimer = setTimeout(async () => {
+    syncWriteTimer = null;
+    try {
+      const local = getLocalArea();
+      const latest = local ? await local.get(['enabled', 'params', 'presetId']) : patch;
+      await sync.set({
+        enabled: latest.enabled !== undefined ? Boolean(latest.enabled) : true,
+        params: latest.params ? { ...DEFAULT_PARAMS, ...latest.params } : { ...DEFAULT_PARAMS },
+        presetId: latest.presetId || DEFAULT_PRESET_ID,
+      });
+    } catch {
+      // Ignore sync quota/network errors — local storage and direct tab broadcasts keep audio working live
+    }
+  }, 650);
+}
+
+async function saveStatePatch(patch) {
+  const local = getLocalArea();
+  if (local) {
+    try {
+      await local.set(patch);
+    } catch {}
+  } else {
+    const sync = getSyncArea();
+    if (sync) {
+      try {
+        await sync.set(patch);
+      } catch {}
+    }
+  }
+  scheduleSyncBackup(patch);
 }
 
 async function getStoredState() {
-  const area = getStorageArea();
-  const data = await area.get(['enabled', 'params', 'presetId']);
+  const local = getLocalArea();
+  const sync = getSyncArea();
+  let data = {};
+  if (local) {
+    try {
+      data = (await local.get(['enabled', 'params', 'presetId'])) || {};
+    } catch {}
+  }
+  if (data.enabled === undefined && !data.params && sync) {
+    try {
+      const syncData = await sync.get(['enabled', 'params', 'presetId']);
+      if (syncData) data = syncData;
+    } catch {}
+  }
   return {
     enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
     params: data.params ? { ...DEFAULT_PARAMS, ...data.params } : { ...DEFAULT_PARAMS },
     presetId: data.presetId || DEFAULT_PRESET_ID,
   };
+}
+
+async function broadcastToAllTabs(payload) {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    for (const tab of tabs) {
+      if (!tab.id) continue;
+      chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+    }
+  } catch {}
 }
 
 function updateBadge(enabled, hasCapture) {
@@ -1071,16 +1241,14 @@ async function stopActiveCapture() {
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const area = getStorageArea();
-  const existing = await area.get(['enabled', 'params', 'presetId']);
-  await area.set({
-    enabled: existing.enabled !== undefined ? Boolean(existing.enabled) : true,
-    params: existing.params ? { ...DEFAULT_PARAMS, ...existing.params } : { ...DEFAULT_PARAMS },
-    presetId: existing.presetId || DEFAULT_PRESET_ID,
+  const existing = await getStoredState();
+  await saveStatePatch({
+    enabled: existing.enabled,
+    params: existing.params,
+    presetId: existing.presetId,
   });
-  const stored = await getStoredState();
-  updateBadge(stored.enabled, false);
-  if (stored.enabled) injectIntoExistingTabs();
+  updateBadge(existing.enabled, false);
+  if (existing.enabled) injectIntoExistingTabs();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
@@ -1131,24 +1299,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === 'SET_ENABLED') {
         const enabled = Boolean(msg.enabled);
-        await getStorageArea().set({ enabled });
+        await saveStatePatch({ enabled });
         if (!enabled && capturedTabId !== null) {
           await stopActiveCapture();
         }
         updateBadge(enabled, capturedTabId !== null);
+        broadcastToAllTabs({ type: 'SET_ENABLED', enabled });
         if (enabled) injectIntoExistingTabs();
         sendResponse({ ok: true, enabled });
         return;
       }
 
       if (msg.type === 'UPDATE_PARAMS') {
-        const params = { ...DEFAULT_PARAMS, ...(msg.params || {}) };
-        await getStorageArea().set({
+        const existing = await getStoredState();
+        const params = { ...DEFAULT_PARAMS, ...existing.params, ...(msg.params || {}) };
+        await saveStatePatch({
           params,
           ...(msg.presetId !== undefined ? { presetId: msg.presetId } : {}),
         });
+        broadcastToAllTabs({ type: 'UPDATE_PARAMS', params });
         if (await hasOffscreenDocument()) {
-          await chrome.runtime.sendMessage({ target: 'offscreen', type: 'UPDATE_PARAMS', params });
+          chrome.runtime.sendMessage({ target: 'offscreen', type: 'UPDATE_PARAMS', params }).catch(() => {});
         }
         sendResponse({ ok: true });
         return;
@@ -1166,7 +1337,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await ensureOffscreenDocument();
         }
         const stored = await getStoredState();
-        await getStorageArea().set({ enabled: true });
+        await saveStatePatch({ enabled: true });
         const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
         const result = await chrome.runtime.sendMessage({
           target: 'offscreen',
@@ -1229,7 +1400,7 @@ function buildOffscreenHtml(): string {
 }
 
 function buildOffscreenJs(): string {
-  return `// CabinMic Offscreen Web Audio Engine (v1.5.0)
+  return `// CabinMic Offscreen Web Audio Engine (v1.5.1)
 // Optional fallback for DRM/CORS tabs (e.g., Spotify Web). Uses the same signal-gated dspCore.js.
 
 let activeCtx = null;
@@ -1582,7 +1753,7 @@ function buildPopupJs(defaultParams: CarAudioParams, defaultPresetId: string): s
     params: p.params,
   }));
 
-  return `// CabinMic Extension Popup Controller (v1.5.0)
+  return `// CabinMic Extension Popup Controller (v1.5.1)
 const PRESETS = ${JSON.stringify(compactPresets, null, 2)};
 const VEHICLE_TUNINGS = ${JSON.stringify(
     Object.fromEntries(Object.entries(VEHICLE_PROFILES).map(([k, v]) => [k, v.tuning])),
@@ -1690,8 +1861,28 @@ function syncInputs() {
   els.statusText.classList.toggle('active', state.enabled || isThisTabCaptured);
 }
 
-function pushParams() {
-  chrome.runtime.sendMessage({ type: 'UPDATE_PARAMS', params: state.params, presetId: state.presetId });
+let pushTimer = null;
+
+function flushPushParams() {
+  if (pushTimer !== null) {
+    clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  chrome.runtime
+    .sendMessage({ type: 'UPDATE_PARAMS', params: state.params, presetId: state.presetId })
+    .then((res) => {
+      if (res && res.ok === false) showError(res.error || 'Could not apply audio tuning.');
+    })
+    .catch(() => {});
+}
+
+function pushParams(immediate = true) {
+  if (immediate) {
+    flushPushParams();
+    return;
+  }
+  if (pushTimer !== null) return;
+  pushTimer = setTimeout(flushPushParams, 35);
 }
 
 function bindSlider(el, key, valEl, formatter) {
@@ -1700,7 +1891,12 @@ function bindSlider(el, key, valEl, formatter) {
     state.params[key] = parseFloat(el.value);
     valEl.textContent = formatter(state.params[key]);
     renderPresets();
-    pushParams();
+    pushParams(false);
+  });
+  el.addEventListener('change', () => {
+    state.params[key] = parseFloat(el.value);
+    valEl.textContent = formatter(state.params[key]);
+    pushParams(true);
   });
 }
 
@@ -1720,21 +1916,25 @@ els.vehicleSelect.addEventListener('change', () => {
   if (tuning) Object.assign(state.params, tuning);
   syncInputs();
   renderPresets();
-  pushParams();
+  pushParams(true);
 });
 
 els.micSelect.addEventListener('change', () => {
   state.presetId = 'custom';
   state.params.micCharacter = els.micSelect.value;
+  syncInputs();
   renderPresets();
-  pushParams();
+  pushParams(true);
 });
 
 els.ambienceSelect.addEventListener('change', () => {
+  const type = els.ambienceSelect.value;
   state.presetId = 'custom';
-  state.params.ambienceType = els.ambienceSelect.value;
+  state.params.ambienceType = type;
+  state.params.ambienceLevel = type === 'none' ? 0 : (state.params.ambienceLevel > 0 ? state.params.ambienceLevel : 46);
+  syncInputs();
   renderPresets();
-  pushParams();
+  pushParams(true);
 });
 
 els.toggleBtn.addEventListener('click', async () => {
@@ -1795,7 +1995,7 @@ els.captureBtn.addEventListener('click', async () => {
 }
 
 function buildReadmeMd(presetName: string): string {
-  return `# CabinMic — All-Tabs Car Audio & Vibe Extension (v1.5.0)
+  return `# CabinMic — All-Tabs Car Audio & Vibe Extension (v1.5.1)
 
 Automatically turns audio across **all Chrome tabs** into balanced stereo car speakers (Full-Size SUV, Luxury Sedan, Everyday Sedan, Sports Coupe, Bass Hatchback, Classic Cruiser) with rain, thunder, wipers, coastal, and night vibes.
 
@@ -1820,7 +2020,7 @@ export function buildExtensionFiles(params: CarAudioParams, presetId: string, pr
     {
       path: 'manifest.json',
       language: 'json',
-      description: 'Manifest V3 configuration (v1.5.0) with all-tabs content scripts, scripting, storage sync, and tabCapture fallback.',
+      description: 'Manifest V3 configuration (v1.5.1) with all-tabs content scripts, scripting, storage sync, and tabCapture fallback.',
       content: buildManifestJson(),
     },
     {

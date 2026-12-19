@@ -45,7 +45,7 @@ Your preset and slider settings sync automatically via Chrome storage.
 
 ## Features
 
-- **All-Tabs Automatic Mode (v1.5.0):** Works on every open and new tab automatically once installed — no need to enable tab by tab.
+- **All-Tabs Automatic Mode (v1.5.1):** Works on every open and new tab automatically once installed — no need to enable tab by tab.
 - **Chrome Account Sync:** Your ON/OFF state, Car Type, preset, and slider settings sync across your signed-in Chrome account via `chrome.storage.sync` and update all open tabs live.
 - **Signal-Gated Quiet Ambience:** Rain, thunder, wipers, waves, crickets, and road ambience smoothly fade to complete silence whenever media is paused, muted, or quiet.
 - **6 Tuned Car Types (Selectable Independently):** Pick your interior right alongside your vibe — **Full-Size SUV** (default, wide spacious glass cabin & deep smooth bass), **Luxury Sedan**, **Everyday Sedan**, **Sports Coupe**, **Bass Hatchback**, and **Classic Cruiser**.

@@ -462,7 +462,7 @@ export default function App() {
     setIsDownloadingExt(true);
     try {
       await downloadExtensionZip(params, activePresetId, activePresetName);
-      showNotice(`Downloaded cabinmic-chrome-extension.zip v1.5.0 (${activePresetName})`);
+      showNotice(`Downloaded cabinmic-chrome-extension.zip v1.5.1 (${activePresetName})`);
     } catch (err) {
       setAudioError(err instanceof Error ? err.message : 'Failed to build extension zip.');
     } finally {
@@ -1246,7 +1246,7 @@ export default function App() {
 
       <footer className="border-t border-[#1E2228] py-6">
         <div className="mx-auto flex max-w-[1320px] flex-col items-start justify-between gap-3 px-5 text-xs text-[#68717C] sm:flex-row sm:items-center sm:px-8">
-          <span>CabinMic · All-tabs balanced stereo car audio &amp; auto-quiet ambience for Chrome (v1.5.0)</span>
+          <span>CabinMic · All-tabs balanced stereo car audio &amp; auto-quiet ambience for Chrome (v1.5.1)</span>
           <div className="flex items-center gap-5">
             <button type="button" onClick={() => setActiveView('studio')} className="hover:text-[#ECEEF0]">
               Studio

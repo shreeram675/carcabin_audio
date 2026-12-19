@@ -569,6 +569,7 @@ export class CarAudioEngine {
 
   public setBypassed(bypass: boolean) {
     this.bypassed = bypass;
+    this.masterGain.gain.setTargetAtTime(this.bypassed ? 1 : this.params.outputGain, this.ctx.currentTime, 0.03);
     this.updateMixGains();
     this.syncAmbience();
   }
@@ -683,7 +684,7 @@ export class CarAudioEngine {
     this.micComp.release.setTargetAtTime(0.16 + compNorm * 0.18, now, 0.03);
     this.micMakeup.gain.setTargetAtTime(1.62 + compNorm * 0.34, now, 0.03);
 
-    this.masterGain.gain.setTargetAtTime(next.outputGain, now, 0.03);
+    this.masterGain.gain.setTargetAtTime(this.bypassed ? 1 : next.outputGain, now, 0.03);
 
     this.updateMixGains();
     this.syncAmbience();
