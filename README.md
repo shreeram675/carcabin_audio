@@ -11,7 +11,10 @@ CabinMic is a local, privacy-friendly Chrome extension (Manifest V3) that proces
 ## Download & Install (30 seconds)
 
 ### 1. Download the Extension Zip
-Download the latest **`cabinmic-chrome-extension.zip`** from the **[Releases](https://github.com/<your-username>/<your-repo>/releases/latest)** page (or use the zip included in this repository).
+
+**[Click here to download CabinMic (`cabinmic-chrome-extension.zip`)](./cabinmic-chrome-extension.zip?raw=true)**
+
+*(If your browser opens the file preview instead, click the **Download raw file** button in the top-right corner of the page.)*
 
 ### 2. Unzip the File
 Extract `cabinmic-chrome-extension.zip` to a **permanent folder** on your computer (for example, `Documents/CabinMic`).
@@ -40,12 +43,13 @@ Your chosen preset and slider settings are saved automatically inside Chrome.
 
 ## Features
 
+- **6 Tuned Car Types (Selectable Independently):** Pick your interior right alongside your vibe — **Full-Size SUV** (default, wide spacious glass cabin & deep smooth bass), **Luxury Sedan**, **Everyday Sedan**, **Sports Coupe**, **Bass Hatchback**, and **Classic Cruiser**.
 - **Balanced Symmetrical Stereo:** Equal left and right speaker balance and RMS-matched cabin reflections so audio never pulls to one ear.
 - **Car Cabin Acoustics Engine (Web Audio API):**
   - Pressurized cabin bass resonance and gentle sub-sonic roll-off
   - Smooth door-panel warmth and subtle cone saturation
   - Gaussian-diffused glass early reflections with upholstery damping
-  - Choice of three pleasant microphone profiles: **Smartphone**, **Warm Memo**, and **Studio Field Mic**
+  - Choice of three pleasant microphone profiles: **Studio Field Mic**, **Smartphone**, and **Warm Memo**
   - Subtle AGC breathing and transparent output limiting
 - **8 Seamless Background Vibes** (100% synthesized in real time):
   - **Soft Rain** — muffled roof rain and stereo glass droplets
@@ -57,7 +61,7 @@ Your chosen preset and slider settings are saved automatically inside Chrome.
   - **Summer Crickets** — still evening outdoors with gentle pulsing crickets
   - **Idle Cabin** — subtle AC vent cushion
 - **Independent Distant Thunder Slider:** Layer rolling thunder swells on top of any vibe scene.
-- **8 Built-in Presets:** *Sedan Commuter*, *Rainy Night Parked*, *Midnight Thunderstorm*, *Wipers on Wet Glass*, *City Bass Cruise*, *Highway After Dark*, *Coastal Overlook*, and *Summer Night Crickets*.
+- **8 Built-in Presets:** *SUV Highway Cruise*, *SUV Midnight Storm*, *Luxury Rainy Night*, *Wipers on Wet Glass*, *City Bass Cruise*, *Coastal Overlook*, *Summer Night Crickets*, and *Clean Sedan Stereo*.
 
 ---
 

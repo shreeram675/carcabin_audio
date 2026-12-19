@@ -1,3 +1,11 @@
+export type VehicleType =
+  | 'suv'
+  | 'luxury-sedan'
+  | 'sedan'
+  | 'coupe'
+  | 'hatchback'
+  | 'vintage';
+
 export type MicCharacter = 'phone' | 'voicememo' | 'condenser';
 
 export type AmbienceType =
@@ -16,6 +24,8 @@ export type AudioSourceMode = 'demo' | 'file' | 'tab' | 'mic';
 export type AppView = 'studio' | 'presets' | 'code' | 'guide';
 
 export interface CarAudioParams {
+  /** Vehicle interior & speaker architecture */
+  vehicleType: VehicleType;
   /** Pressure-vessel cabin bass boost in dB (0 to 14) */
   bassBoost: number;
   /** Center frequency for cabin bass resonance in Hz (48 to 110) */
@@ -24,7 +34,7 @@ export interface CarAudioParams {
   cabinBoxiness: number;
   /** Paper-cone saturation & door-trim rattle (0 to 100) */
   speakerDrive: number;
-  /** Off-axis speaker high-frequency roll-off in Hz (4000 to 16000) */
+  /** Off-axis speaker high-frequency roll-off in Hz (6000 to 16000) */
   speakerCutoff: number;
   /** Early reflection density & IR decay length (0 to 100) */
   cabinSize: number;

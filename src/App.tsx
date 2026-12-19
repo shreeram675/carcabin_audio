@@ -21,6 +21,8 @@ import {
   DEFAULT_PARAMS,
   DEFAULT_PRESETS,
   MIC_PROFILES,
+  VEHICLE_ORDER,
+  VEHICLE_PROFILES,
 } from './audio/presets';
 import type {
   AmbienceType,
@@ -29,6 +31,7 @@ import type {
   CarAudioParams,
   MicCharacter,
   PresetDefinition,
+  VehicleType,
 } from './audio/types';
 import { ExtensionInspector } from './components/ExtensionInspector';
 import { InstallGuide } from './components/InstallGuide';
@@ -38,7 +41,7 @@ import { TopBar } from './components/TopBar';
 import { Visualizer } from './components/Visualizer';
 import { downloadExtensionZip } from './extension/generateExtension';
 
-const CUSTOM_PRESETS_KEY = 'cabinmic_custom_presets_v2';
+const CUSTOM_PRESETS_KEY = 'cabinmic_custom_presets_v3';
 
 function loadCustomPresets(): PresetDefinition[] {
   try {
@@ -54,7 +57,7 @@ function loadCustomPresets(): PresetDefinition[] {
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('studio');
   const [customPresets, setCustomPresets] = useState<PresetDefinition[]>(loadCustomPresets);
-  const [activePresetId, setActivePresetId] = useState<string>(DEFAULT_PRESETS[1].id);
+  const [activePresetId, setActivePresetId] = useState<string>(DEFAULT_PRESETS[0].id);
   const [params, setParams] = useState<CarAudioParams>(DEFAULT_PARAMS);
 
   // Audio playback state
@@ -399,6 +402,17 @@ export default function App() {
     }));
   };
 
+  const handleSelectVehicleType = (vehicleType: VehicleType) => {
+    const profile = VEHICLE_PROFILES[vehicleType];
+    setActivePresetId('custom');
+    setParams((prev) => ({
+      ...prev,
+      vehicleType,
+      ...profile.tuning,
+    }));
+    showNotice(`Car type: ${profile.label}`);
+  };
+
   const handleSelectPreset = (preset: PresetDefinition, jumpToStudio = false) => {
     setActivePresetId(preset.id);
     setParams({ ...preset.params });
@@ -407,9 +421,9 @@ export default function App() {
   };
 
   const handleResetParams = () => {
-    setActivePresetId(DEFAULT_PRESETS[1].id);
-    setParams({ ...DEFAULT_PRESETS[1].params });
-    showNotice('Reset to Rainy Night Parked');
+    setActivePresetId(DEFAULT_PRESETS[0].id);
+    setParams({ ...DEFAULT_PRESETS[0].params });
+    showNotice('Reset to SUV Highway Cruise');
   };
 
   const handleSaveCustomPreset = (e: React.FormEvent) => {
@@ -420,8 +434,8 @@ export default function App() {
     const newPreset: PresetDefinition = {
       id,
       name: trimmed,
-      subtitle: `${MIC_PROFILES[params.micCharacter].shortLabel} · ${AMBIENCE_OPTIONS[params.ambienceType].shortLabel}`,
-      vehicleClass: 'Custom Cabin',
+      subtitle: `${VEHICLE_PROFILES[params.vehicleType].shortLabel} · ${AMBIENCE_OPTIONS[params.ambienceType].shortLabel}`,
+      vehicleClass: VEHICLE_PROFILES[params.vehicleType].label,
       micSummary: MIC_PROFILES[params.micCharacter].shortLabel,
       description: 'User-tuned balanced stereo car acoustics profile saved locally in your browser.',
       params: { ...params },
@@ -437,8 +451,8 @@ export default function App() {
   const handleDeleteCustomPreset = (id: string) => {
     setCustomPresets((prev) => prev.filter((p) => p.id !== id));
     if (activePresetId === id) {
-      setActivePresetId(DEFAULT_PRESETS[1].id);
-      setParams({ ...DEFAULT_PRESETS[1].params });
+      setActivePresetId(DEFAULT_PRESETS[0].id);
+      setParams({ ...DEFAULT_PRESETS[0].params });
     }
   };
 
@@ -446,7 +460,7 @@ export default function App() {
     setIsDownloadingExt(true);
     try {
       await downloadExtensionZip(params, activePresetId, activePresetName);
-      showNotice(`Downloaded cabinmic-chrome-extension.zip v1.2.0 (${activePresetName})`);
+      showNotice(`Downloaded cabinmic-chrome-extension.zip v1.3.0 (${activePresetName})`);
     } catch (err) {
       setAudioError(err instanceof Error ? err.message : 'Failed to build extension zip.');
     } finally {
@@ -1018,6 +1032,39 @@ export default function App() {
                   </form>
                 )}
 
+                {/* Stage 0: Car Type Selector */}
+                <div className="space-y-3 border-t border-[#22262C] pt-5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-[#9AA2AC]">Car Type</h3>
+                    <span className="text-[11px] text-[#78828E]">
+                      {VEHICLE_PROFILES[params.vehicleType].cabinNote}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                    {VEHICLE_ORDER.map((vKey) => {
+                      const v = VEHICLE_PROFILES[vKey];
+                      const active = params.vehicleType === vKey;
+                      return (
+                        <button
+                          key={vKey}
+                          type="button"
+                          onClick={() => handleSelectVehicleType(vKey)}
+                          className={`rounded-md border px-2.5 py-2 text-left transition-colors ${
+                            active
+                              ? 'border-[#E59A38] bg-[#1C1F24] text-[#FCE7C3]'
+                              : 'border-[#23272E] bg-[#111417] text-[#9AA2AC] hover:text-[#ECEEF0] hover:border-[#363D47]'
+                          }`}
+                        >
+                          <span className="block text-xs font-semibold truncate">{v.shortLabel}</span>
+                          <span className="block text-[10px] text-[#7E8894] truncate">
+                            {v.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Stage 1: Car Speakers */}
                 <div className="space-y-4 border-t border-[#22262C] pt-5">
                   <h3 className="text-xs font-semibold text-[#9AA2AC]">
@@ -1197,7 +1244,7 @@ export default function App() {
 
       <footer className="border-t border-[#1E2228] py-6">
         <div className="mx-auto flex max-w-[1320px] flex-col items-start justify-between gap-3 px-5 text-xs text-[#68717C] sm:flex-row sm:items-center sm:px-8">
-          <span>CabinMic · Balanced stereo car audio &amp; ambience extension for Chrome (v1.2.0)</span>
+          <span>CabinMic · Balanced stereo car audio &amp; ambience extension for Chrome (v1.3.0)</span>
           <div className="flex items-center gap-5">
             <button type="button" onClick={() => setActiveView('studio')} className="hover:text-[#ECEEF0]">
               Studio

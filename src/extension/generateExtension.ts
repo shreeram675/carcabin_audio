@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { DEFAULT_PRESETS, MIC_PROFILES } from '../audio/presets';
+import { DEFAULT_PRESETS, MIC_PROFILES, VEHICLE_PROFILES } from '../audio/presets';
 import type { CarAudioParams } from '../audio/types';
 
 export interface ExtensionFile {
@@ -14,9 +14,9 @@ function buildManifestJson(): string {
     {
       manifest_version: 3,
       name: 'CabinMic — Car Audio & Vibe Studio',
-      version: '1.2.0',
+      version: '1.3.0',
       description:
-        'Transforms any Chrome tab audio into balanced stereo car speakers with lush cabin rain, thunder, wipers, highway, coastal, and night vibes.',
+        'Transforms any Chrome tab audio into balanced stereo car speakers (SUV, Luxury Sedan, Sedan, Coupe, Hatchback, Classic) with rain, thunder, wipers, coastal, and night vibes.',
       permissions: ['tabCapture', 'offscreen', 'storage', 'activeTab'],
       background: {
         service_worker: 'background.js',
@@ -640,10 +640,10 @@ function createCarEngine(ctx, sourceNode, initialParams) {
       lastSize = p.cabinSize;
     }
     const sizeNorm = p.cabinSize / 100;
-    irTone.frequency.setTargetAtTime(4200 + sizeNorm * 2800, now, 0.03);
-    irDirect.gain.setTargetAtTime(0.88 - sizeNorm * 0.14, now, 0.03);
-    irSend.gain.setTargetAtTime(0.32 + sizeNorm * 0.34, now, 0.03);
-    irReturn.gain.setTargetAtTime(0.85, now, 0.03);
+    irTone.frequency.setTargetAtTime(4800 + sizeNorm * 3400, now, 0.03);
+    irDirect.gain.setTargetAtTime(0.89 - sizeNorm * 0.13, now, 0.03);
+    irSend.gain.setTargetAtTime(0.30 + sizeNorm * 0.36, now, 0.03);
+    irReturn.gain.setTargetAtTime(0.86, now, 0.03);
 
     micHPF.frequency.setTargetAtTime(mic.highpassFreq, now, 0.03);
     micBox.frequency.setTargetAtTime(mic.boxFreq, now, 0.03);
@@ -777,13 +777,24 @@ function buildPopupHtml(): string {
       </section>
 
       <section class="section">
+        <div class="row-1">
+          <label class="field-label" for="vehicleSelect">Car Type</label>
+          <select id="vehicleSelect">
+            <option value="suv">Full-Size SUV (Recommended)</option>
+            <option value="luxury-sedan">Luxury Sedan</option>
+            <option value="sedan">Everyday Sedan</option>
+            <option value="coupe">Sports Coupe</option>
+            <option value="hatchback">Bass Hatchback</option>
+            <option value="vintage">Classic Cruiser</option>
+          </select>
+        </div>
         <div class="row-2">
           <div>
             <label class="field-label" for="micSelect">Microphone</label>
             <select id="micSelect">
+              <option value="condenser">Studio Field Mic</option>
               <option value="phone">Smartphone</option>
               <option value="voicememo">Warm Memo</option>
-              <option value="condenser">Studio Field Mic</option>
             </select>
           </div>
           <div>
@@ -949,6 +960,10 @@ body {
 .preset-btn:hover { border-color: #3f4651; }
 .preset-btn.selected { border-color: #e59a38; color: #fce7c3; background: rgba(229, 154, 56, 0.12); }
 
+.row-1 {
+  margin-bottom: 2px;
+}
+
 .row-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -999,8 +1014,13 @@ function buildPopupJs(defaultParams: CarAudioParams, defaultPresetId: string): s
     params: p.params,
   }));
 
-  return `// CabinMic Extension Popup Controller (v1.2.0)
+  return `// CabinMic Extension Popup Controller (v1.3.0)
 const PRESETS = ${JSON.stringify(compactPresets, null, 2)};
+const VEHICLE_TUNINGS = ${JSON.stringify(
+    Object.fromEntries(Object.entries(VEHICLE_PROFILES).map(([k, v]) => [k, v.tuning])),
+    null,
+    2
+  )};
 
 let state = {
   activeTabId: null,
@@ -1014,6 +1034,7 @@ const els = {
   statusText: document.getElementById('statusText'),
   errorBox: document.getElementById('errorBox'),
   presetGrid: document.getElementById('presetGrid'),
+  vehicleSelect: document.getElementById('vehicleSelect'),
   micSelect: document.getElementById('micSelect'),
   ambienceSelect: document.getElementById('ambienceSelect'),
   ambienceLevel: document.getElementById('ambienceLevel'),
@@ -1058,6 +1079,7 @@ function renderPresets() {
 
 function syncInputs() {
   const p = state.params;
+  els.vehicleSelect.value = p.vehicleType || 'suv';
   els.micSelect.value = p.micCharacter;
   els.ambienceSelect.value = p.ambienceType;
 
@@ -1111,6 +1133,19 @@ bindSlider(els.speakerDrive, 'speakerDrive', els.valDrive, (v) => Math.round(v) 
 bindSlider(els.mix, 'mix', els.valMix, (v) => Math.round(v) + '%');
 bindSlider(els.outputGain, 'outputGain', els.valGain, (v) => Math.round(v * 100) + '%');
 
+els.vehicleSelect.addEventListener('change', () => {
+  const v = els.vehicleSelect.value;
+  const tuning = VEHICLE_TUNINGS[v];
+  state.presetId = 'custom';
+  state.params.vehicleType = v;
+  if (tuning) {
+    Object.assign(state.params, tuning);
+  }
+  syncInputs();
+  renderPresets();
+  pushParams();
+});
+
 els.micSelect.addEventListener('change', () => {
   state.presetId = 'custom';
   state.params.micCharacter = els.micSelect.value;
@@ -1163,9 +1198,9 @@ els.toggleBtn.addEventListener('click', async () => {
 }
 
 function buildReadmeMd(presetName: string): string {
-  return `# CabinMic — Car Audio & Vibe Chrome Extension (v1.2.0)
+  return `# CabinMic — Car Audio & Vibe Chrome Extension (v1.3.0)
 
-Transforms any browser tab audio into balanced stereo car speakers with realistic cabin reflections and layered background vibes (soft rain, heavy thunderstorm, windshield wipers, city rain, night highway, coastal waves, summer night crickets, and an independent distant thunder slider).
+Transforms any browser tab audio into balanced stereo car speakers (Full-Size SUV, Luxury Sedan, Everyday Sedan, Sports Coupe, Bass Hatchback, Classic Cruiser) with realistic cabin reflections and layered background vibes (soft rain, heavy thunderstorm, windshield wipers, city rain, night highway, coastal waves, summer night crickets, and an independent distant thunder slider).
 
 **Baked-in default preset:** ${presetName}
 

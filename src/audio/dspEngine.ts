@@ -443,10 +443,10 @@ export class CarAudioEngine {
       this.lastCabinSize = next.cabinSize;
     }
     const sizeNorm = next.cabinSize / 100;
-    this.irToneFilter.frequency.setTargetAtTime(4200 + sizeNorm * 2800, now, 0.03);
-    this.irDirect.gain.setTargetAtTime(0.88 - sizeNorm * 0.14, now, 0.03);
-    this.irSend.gain.setTargetAtTime(0.32 + sizeNorm * 0.34, now, 0.03);
-    this.irReturn.gain.setTargetAtTime(0.85, now, 0.03);
+    this.irToneFilter.frequency.setTargetAtTime(4800 + sizeNorm * 3400, now, 0.03);
+    this.irDirect.gain.setTargetAtTime(0.89 - sizeNorm * 0.13, now, 0.03);
+    this.irSend.gain.setTargetAtTime(0.30 + sizeNorm * 0.36, now, 0.03);
+    this.irReturn.gain.setTargetAtTime(0.86, now, 0.03);
 
     this.micHPF.frequency.setTargetAtTime(mic.highpassFreq, now, 0.03);
     this.micBox.frequency.setTargetAtTime(mic.boxFreq, now, 0.03);
@@ -659,11 +659,11 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   convolver.buffer = createCarImpulseResponse(offline, params.cabinSize);
   const irToneFilter = offline.createBiquadFilter();
   irToneFilter.type = 'lowpass';
-  irToneFilter.frequency.value = 4200 + sizeNorm * 2800;
+  irToneFilter.frequency.value = 4800 + sizeNorm * 3400;
   irToneFilter.Q.value = 0.65;
-  const irDirect = offline.createGain(); irDirect.gain.value = 0.88 - sizeNorm * 0.14;
-  const irSend = offline.createGain(); irSend.gain.value = 0.32 + sizeNorm * 0.34;
-  const irReturn = offline.createGain(); irReturn.gain.value = 0.85;
+  const irDirect = offline.createGain(); irDirect.gain.value = 0.89 - sizeNorm * 0.13;
+  const irSend = offline.createGain(); irSend.gain.value = 0.30 + sizeNorm * 0.36;
+  const irReturn = offline.createGain(); irReturn.gain.value = 0.86;
   const cabinBus = offline.createGain();
 
   const micHPF = offline.createBiquadFilter();
