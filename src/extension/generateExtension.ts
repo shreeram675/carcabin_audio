@@ -14,7 +14,7 @@ function buildManifestJson(): string {
     {
       manifest_version: 3,
       name: 'CabinMic — Car Speaker & Cabin Mic',
-      version: '1.0.0',
+      version: '1.1.0',
       description:
         'Transforms any Chrome tab audio into sound as if played through car speakers and recorded with a microphone inside the cabin.',
       permissions: ['tabCapture', 'offscreen', 'storage', 'activeTab'],
@@ -217,9 +217,9 @@ function buildOffscreenHtml(): string {
 }
 
 function buildOffscreenJs(): string {
-  return `// CabinMic Offscreen Web Audio DSP Engine
+  return `// CabinMic Offscreen Web Audio DSP Engine (Studio Calibrated)
 // Captures tab audio via chromeMediaSource='tab' and routes it through the
-// full car speaker + cabin reflection + microphone recording pipeline.
+// calibrated car speaker + smooth cabin reflection + microphone pipeline.
 
 const MIC_PROFILES = ${JSON.stringify(MIC_PROFILES, null, 2)};
 const SEAT_POSITIONS = ${JSON.stringify(SEAT_POSITIONS, null, 2)};
@@ -231,11 +231,12 @@ let engine = null;
 function makeSpeakerCurve(driveNorm) {
   const samples = 2048;
   const curve = new Float32Array(samples);
-  const k = 1 + driveNorm * 8.5;
+  const k = 1.0 + driveNorm * 1.85;
+  const norm = Math.tanh(k);
   for (let i = 0; i < samples; i++) {
     const x = (i * 2) / samples - 1;
-    const asym = x >= 0 ? x : x * (1 - driveNorm * 0.14);
-    curve[i] = Math.tanh(asym * k) / Math.tanh(k);
+    const asym = x >= 0 ? x : x * (1 - driveNorm * 0.045);
+    curve[i] = Math.tanh(asym * k) / norm;
   }
   return curve;
 }
@@ -243,77 +244,97 @@ function makeSpeakerCurve(driveNorm) {
 function makeRattleCurve(amount) {
   const samples = 1024;
   const curve = new Float32Array(samples);
-  const k = 2 + amount * 18;
+  const k = 1.2 + amount * 5.2;
+  const norm = Math.tanh(k);
   for (let i = 0; i < samples; i++) {
     const x = (i * 2) / samples - 1;
-    curve[i] = Math.tanh(x * k) + 0.18 * amount * Math.sin(x * Math.PI * 3);
+    curve[i] = Math.tanh(x * k) / norm;
   }
   return curve;
 }
 
 function createCarImpulseResponse(ctx, cabinSize, seatReverbScale) {
   const sizeNorm = Math.max(0, Math.min(1, cabinSize / 100));
-  const duration = Math.min(0.42, (0.095 + sizeNorm * 0.21) * seatReverbScale);
+  const duration = Math.min(0.38, (0.11 + sizeNorm * 0.17) * seatReverbScale);
   const sr = ctx.sampleRate;
-  const length = Math.max(256, Math.floor(sr * duration));
+  const length = Math.max(512, Math.floor(sr * duration));
   const impulse = ctx.createBuffer(2, length, sr);
 
-  let seed = 133791;
+  let seed = 419831;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
 
-  const early = [
-    [2.6, 0.72, 0.56], [4.1, 0.55, 0.68], [6.4, 0.48, 0.44],
-    [8.9, 0.38, 0.52], [11.7, 0.36, 0.31], [15.3, 0.28, 0.34],
-    [19.8, 0.22, 0.25], [25.6, 0.17, 0.19], [33.2, 0.13, 0.14], [42.0, 0.09, 0.10],
-  ];
-
   const left = impulse.getChannelData(0);
   const right = impulse.getChannelData(1);
-  const spread = 0.75 + sizeNorm * 0.65;
 
-  for (const [ms, ampL, ampR] of early) {
-    const idxL = Math.min(length - 2, Math.floor((ms * spread * sr) / 1000));
-    const idxR = Math.min(length - 2, Math.floor(((ms + 0.55) * spread * sr) / 1000));
-    const pol = rand() > 0.5 ? 1 : -1;
-    left[idxL] += ampL * 0.68;
-    left[idxL + 1] -= ampL * 0.24;
-    right[idxR] += ampR * 0.68 * pol;
-    right[idxR + 1] -= ampR * 0.22 * pol;
+  const reflections = [
+    [2.8, 0.56, 0.34, 0.45],
+    [4.4, 0.38, 0.54, 0.55],
+    [6.7, 0.42, 0.36, 0.65],
+    [9.2, 0.32, 0.40, 0.72],
+    [12.4, 0.28, 0.24, 0.85],
+    [16.1, 0.22, 0.26, 0.95],
+    [21.4, 0.18, 0.17, 1.15],
+    [27.8, 0.14, 0.15, 1.35],
+    [35.2, 0.11, 0.10, 1.50],
+    [44.0, 0.08, 0.08, 1.75],
+  ];
+
+  const scale = 0.78 + sizeNorm * 0.58;
+  for (const [ms, ampL, ampR, spreadMs] of reflections) {
+    const centerL = (ms * scale * sr) / 1000;
+    const centerR = ((ms * scale + 0.42 + rand() * 0.35) * sr) / 1000;
+    const sigma = Math.max(4, (spreadMs * sr) / 1000);
+    const radius = Math.ceil(sigma * 2.5);
+    const signR = rand() > 0.45 ? 1 : -1;
+    for (let offset = -radius; offset <= radius; offset++) {
+      const g = Math.exp(-(offset * offset) / (2 * sigma * sigma));
+      const microL = 0.65 + 0.35 * (rand() * 2 - 1);
+      const microR = 0.65 + 0.35 * (rand() * 2 - 1);
+      const iL = Math.floor(centerL + offset);
+      const iR = Math.floor(centerR + offset);
+      if (iL >= 0 && iL < length) left[iL] += ampL * g * microL * 0.18;
+      if (iR >= 0 && iR < length) right[iR] += ampR * g * microR * 0.18 * signR;
+    }
   }
 
-  let lpL = 0;
-  let lpR = 0;
-  const damp = 0.28 + (1 - sizeNorm) * 0.22;
-  for (let i = 0; i < length; i++) {
-    const t = i / length;
-    const env = Math.pow(1 - t, 2.75) * Math.exp(-t * 3.4);
-    lpL += damp * ((rand() * 2 - 1) - lpL);
-    lpR += damp * ((rand() * 2 - 1) - lpR);
-    left[i] += lpL * env * 0.24;
-    right[i] += lpR * env * 0.24;
+  const preDelaySamples = Math.floor(sr * 0.004);
+  let lpL1 = 0, lpR1 = 0, lpL2 = 0, lpR2 = 0;
+  for (let i = preDelaySamples; i < length; i++) {
+    const t = (i - preDelaySamples) / (length - preDelaySamples);
+    const env = Math.pow(1 - t, 2.2) * Math.exp(-t * 4.2);
+    const coeff = Math.max(0.055, 0.36 * (1 - t * 0.78));
+    lpL1 += coeff * ((rand() * 2 - 1) - lpL1);
+    lpL2 += coeff * 0.75 * (lpL1 - lpL2);
+    lpR1 += coeff * ((rand() * 2 - 1) - lpR1);
+    lpR2 += coeff * 0.75 * (lpR1 - lpR2);
+    left[i] += lpL2 * env * 0.28;
+    right[i] += lpR2 * env * 0.28;
   }
 
-  let peak = 0;
+  let meanL = 0, meanR = 0;
+  for (let i = 0; i < length; i++) { meanL += left[i]; meanR += right[i]; }
+  meanL /= length; meanR /= length;
+
+  let energy = 0;
   for (let i = 0; i < length; i++) {
-    peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
+    left[i] -= meanL; right[i] -= meanR;
+    energy += left[i] * left[i] + right[i] * right[i];
   }
-  const norm = peak > 0 ? 0.85 / peak : 1;
-  for (let i = 0; i < length; i++) {
-    left[i] *= norm;
-    right[i] *= norm;
-  }
+  const rms = Math.sqrt(energy / (length * 2));
+  const gain = rms > 0 ? Math.min(2.6, 0.088 / rms) : 1;
+  for (let i = 0; i < length; i++) { left[i] *= gain; right[i] *= gain; }
   return impulse;
 }
 
 function createAmbienceBuffer(ctx, type) {
   if (type === 'none') return null;
   const sr = ctx.sampleRate;
-  const length = sr * 4;
+  const length = sr * 5;
   const buffer = ctx.createBuffer(2, length, sr);
-  let seed = type === 'rain' ? 9921 : type === 'highway' ? 4417 : 7213;
+  let seed = type === 'rain' ? 19921 : type === 'highway' ? 44171 : 72133;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
@@ -321,7 +342,7 @@ function createAmbienceBuffer(ctx, type) {
 
   for (let ch = 0; ch < 2; ch++) {
     const data = buffer.getChannelData(ch);
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, lp = 0, bp = 0;
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, lp1 = 0, lp2 = 0, bp = 0;
     for (let i = 0; i < length; i++) {
       const t = i / sr;
       const w = rand() * 2 - 1;
@@ -331,62 +352,74 @@ function createAmbienceBuffer(ctx, type) {
       b3 = 0.86650 * b3 + w * 0.3104856;
       b4 = 0.55000 * b4 + w * 0.5329522;
       b5 = -0.7616 * b5 - w * 0.0168980;
-      const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.06;
+      const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.055;
       b6 = w * 0.115926;
 
       if (type === 'parked') {
-        const idle = Math.sin(2 * Math.PI * 48 * t) * 0.08 + Math.sin(2 * Math.PI * 96 * t) * 0.025;
-        lp += 0.04 * (pink - lp);
-        data[i] = lp * 0.95 + idle;
+        lp1 += 0.022 * (pink - lp1);
+        lp2 += 0.08 * (pink - lp2);
+        const breath = 0.92 + 0.08 * Math.sin(2 * Math.PI * 0.2 * t + ch * 1.1);
+        data[i] = (lp1 * 1.35 + (lp2 - lp1) * 0.32) * breath;
       } else if (type === 'highway') {
-        const mod = 0.82 + 0.18 * Math.sin(2 * Math.PI * 0.25 * t + ch * 0.9);
-        lp += 0.08 * (pink - lp);
-        bp += 0.012 * (lp - bp);
-        data[i] = (lp - bp) * 2.1 * mod + pink * 0.22;
+        const mod = 0.86 + 0.14 * Math.sin(2 * Math.PI * 0.2 * t + ch * 0.9);
+        lp1 += 0.05 * (pink - lp1);
+        bp += 0.008 * (lp1 - bp);
+        lp2 += 0.24 * (pink - lp2);
+        data[i] = (lp1 - bp) * 1.85 * mod + lp2 * 0.14;
       } else if (type === 'rain') {
-        lp += 0.16 * (pink - lp);
-        data[i] = lp * 0.92;
+        lp1 += 0.11 * (pink - lp1);
+        data[i] = lp1 * 0.88;
       }
     }
 
     if (type === 'rain') {
-      for (let d = 0; d < 95; d++) {
-        const start = Math.floor(rand() * (length - 800));
-        const amp = 0.03 + rand() * 0.085;
-        const freq = 900 + rand() * 1900;
-        const len = Math.floor(140 + rand() * 380);
+      for (let d = 0; d < 130; d++) {
+        const start = Math.floor(rand() * (length - 1200));
+        const amp = 0.015 + rand() * 0.045;
+        const freq = 580 + rand() * 1450;
+        const len = Math.floor(180 + rand() * 440);
         for (let j = 0; j < len; j++) {
           if (start + j >= length) break;
-          data[start + j] += Math.sin((2 * Math.PI * freq * j) / sr) * Math.exp(-j / (len * 0.26)) * amp;
+          const env = Math.sin((Math.PI * Math.min(j, 30)) / 60) * Math.exp(-j / (len * 0.28));
+          data[start + j] += Math.sin((2 * Math.PI * freq * j) / sr) * env * amp;
         }
       }
     }
-    const fade = Math.floor(sr * 0.08);
+    const fade = Math.floor(sr * 0.15);
     for (let i = 0; i < fade; i++) {
-      const r = i / fade;
-      data[i] = data[i] * r + data[length - fade + i] * (1 - r);
+      const a = i / fade;
+      data[i] = data[i] * Math.sin(a * Math.PI * 0.5) + data[length - fade + i] * Math.cos(a * Math.PI * 0.5);
     }
   }
   return buffer;
 }
 
+function ambienceGainFor(type, level) {
+  const norm = Math.max(0, Math.min(1, level / 100));
+  if (type === 'rain') return norm * norm * 0.18 + norm * 0.05;
+  if (type === 'highway') return norm * norm * 0.14 + norm * 0.04;
+  return norm * norm * 0.09 + norm * 0.025;
+}
+
 function createCarEngine(ctx, sourceNode, initialParams) {
   const dryGain = ctx.createGain();
   const wetGain = ctx.createGain();
+  const wetTrim = ctx.createGain();
+  wetTrim.gain.value = 0.6;
 
-  const subHPF = ctx.createBiquadFilter(); subHPF.type = 'highpass'; subHPF.Q.value = 0.85;
+  const subHPF = ctx.createBiquadFilter(); subHPF.type = 'highpass'; subHPF.Q.value = 0.71;
   const bassShelf = ctx.createBiquadFilter(); bassShelf.type = 'lowshelf';
-  const bassPeak = ctx.createBiquadFilter(); bassPeak.type = 'peaking'; bassPeak.Q.value = 1.65;
-  const doorMud = ctx.createBiquadFilter(); doorMud.type = 'peaking'; doorMud.frequency.value = 235; doorMud.Q.value = 1.5;
-  const seatScoop = ctx.createBiquadFilter(); seatScoop.type = 'peaking'; seatScoop.frequency.value = 510; seatScoop.Q.value = 1.1;
-  const dashBox = ctx.createBiquadFilter(); dashBox.type = 'peaking'; dashBox.frequency.value = 1360; dashBox.Q.value = 1.35;
+  const bassPeak = ctx.createBiquadFilter(); bassPeak.type = 'peaking'; bassPeak.Q.value = 1.15;
+  const doorWarmth = ctx.createBiquadFilter(); doorWarmth.type = 'peaking'; doorWarmth.frequency.value = 215; doorWarmth.Q.value = 1.1;
+  const crossoverDip = ctx.createBiquadFilter(); crossoverDip.type = 'peaking'; crossoverDip.frequency.value = 460; crossoverDip.Q.value = 0.9;
+  const dashRes = ctx.createBiquadFilter(); dashRes.type = 'peaking'; dashRes.frequency.value = 1480; dashRes.Q.value = 1.05;
 
-  const speakerShaper = ctx.createWaveShaper(); speakerShaper.oversample = '2x';
-  const rattleFilter = ctx.createBiquadFilter(); rattleFilter.type = 'bandpass'; rattleFilter.frequency.value = 135; rattleFilter.Q.value = 1.8;
+  const speakerShaper = ctx.createWaveShaper(); speakerShaper.oversample = '4x';
+  const rattleFilter = ctx.createBiquadFilter(); rattleFilter.type = 'bandpass'; rattleFilter.frequency.value = 115; rattleFilter.Q.value = 1.4;
   const rattleShaper = ctx.createWaveShaper(); rattleShaper.oversample = '2x';
   const rattleGain = ctx.createGain();
   const speakerSum = ctx.createGain();
-  const speakerLPF = ctx.createBiquadFilter(); speakerLPF.type = 'lowpass'; speakerLPF.Q.value = 0.72;
+  const speakerLPF = ctx.createBiquadFilter(); speakerLPF.type = 'lowpass'; speakerLPF.Q.value = 0.68;
 
   const splitter = ctx.createChannelSplitter(2);
   const merger = ctx.createChannelMerger(2);
@@ -395,38 +428,41 @@ function createCarEngine(ctx, sourceNode, initialParams) {
   const gLL = ctx.createGain(), gLR = ctx.createGain(), gRL = ctx.createGain(), gRR = ctx.createGain();
 
   const convolver = ctx.createConvolver();
+  const irTone = ctx.createBiquadFilter(); irTone.type = 'lowpass'; irTone.Q.value = 0.65;
   const irDirect = ctx.createGain(), irSend = ctx.createGain(), irReturn = ctx.createGain();
   const cabinBus = ctx.createGain();
 
-  const micHPF = ctx.createBiquadFilter(); micHPF.type = 'highpass'; micHPF.Q.value = 0.75;
-  const micBox = ctx.createBiquadFilter(); micBox.type = 'peaking'; micBox.Q.value = 1.3;
+  const micHPF = ctx.createBiquadFilter(); micHPF.type = 'highpass'; micHPF.Q.value = 0.71;
+  const micBox = ctx.createBiquadFilter(); micBox.type = 'peaking'; micBox.Q.value = 1.05;
   const micPresence = ctx.createBiquadFilter(); micPresence.type = 'peaking';
-  const micLPF = ctx.createBiquadFilter(); micLPF.type = 'lowpass'; micLPF.Q.value = 0.7;
+  const micLPF = ctx.createBiquadFilter(); micLPF.type = 'lowpass'; micLPF.Q.value = 0.68;
 
   const wSplit = ctx.createChannelSplitter(2);
   const wMerge = ctx.createChannelMerger(2);
   const msLL = ctx.createGain(), msLR = ctx.createGain(), msRL = ctx.createGain(), msRR = ctx.createGain();
 
-  const micComp = ctx.createDynamicsCompressor(); micComp.knee.value = 12;
+  const micComp = ctx.createDynamicsCompressor(); micComp.knee.value = 16;
   const micMakeup = ctx.createGain();
   const ambienceGain = ctx.createGain(); ambienceGain.gain.value = 0;
 
   const master = ctx.createGain();
   const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -1.5;
-  limiter.ratio.value = 12;
-  limiter.attack.value = 0.004;
-  limiter.release.value = 0.12;
+  limiter.threshold.value = -1.0;
+  limiter.knee.value = 6;
+  limiter.ratio.value = 10;
+  limiter.attack.value = 0.005;
+  limiter.release.value = 0.14;
 
   // Wire graph
   sourceNode.connect(dryGain); dryGain.connect(master);
-  sourceNode.connect(subHPF);
+  sourceNode.connect(wetTrim);
+  wetTrim.connect(subHPF);
   subHPF.connect(bassShelf);
   bassShelf.connect(bassPeak);
-  bassPeak.connect(doorMud);
-  doorMud.connect(seatScoop);
-  seatScoop.connect(dashBox);
-  dashBox.connect(speakerShaper); speakerShaper.connect(speakerSum);
+  bassPeak.connect(doorWarmth);
+  doorWarmth.connect(crossoverDip);
+  crossoverDip.connect(dashRes);
+  dashRes.connect(speakerShaper); speakerShaper.connect(speakerSum);
   bassPeak.connect(rattleFilter); rattleFilter.connect(rattleShaper); rattleShaper.connect(rattleGain); rattleGain.connect(speakerSum);
   speakerSum.connect(speakerLPF);
 
@@ -438,7 +474,7 @@ function createCarEngine(ctx, sourceNode, initialParams) {
   gLR.connect(merger, 0, 1); gRR.connect(merger, 0, 1);
 
   merger.connect(irDirect); irDirect.connect(cabinBus);
-  merger.connect(irSend); irSend.connect(convolver); convolver.connect(irReturn); irReturn.connect(cabinBus);
+  merger.connect(irSend); irSend.connect(convolver); convolver.connect(irTone); irTone.connect(irReturn); irReturn.connect(cabinBus);
   ambienceGain.connect(cabinBus);
 
   cabinBus.connect(micHPF);
@@ -467,17 +503,17 @@ function createCarEngine(ctx, sourceNode, initialParams) {
     const seat = SEAT_POSITIONS[p.seatPosition] || SEAT_POSITIONS.driver;
     const mic = MIC_PROFILES[p.micCharacter] || MIC_PROFILES.phone;
 
-    subHPF.frequency.setTargetAtTime(36 + (1 - p.cabinSize / 100) * 24, now, 0.03);
-    const effBass = Math.min(15, p.bassBoost + seat.bassBonus);
-    bassShelf.frequency.setTargetAtTime(p.bassFreq * 1.25, now, 0.03);
-    bassShelf.gain.setTargetAtTime(effBass * 0.58, now, 0.03);
+    subHPF.frequency.setTargetAtTime(29 + (1 - p.cabinSize / 100) * 18, now, 0.03);
+    const effBass = Math.min(10.5, p.bassBoost * 0.78 + seat.bassBonus);
+    bassShelf.frequency.setTargetAtTime(p.bassFreq * 1.45, now, 0.03);
+    bassShelf.gain.setTargetAtTime(effBass * 0.44, now, 0.03);
     bassPeak.frequency.setTargetAtTime(p.bassFreq, now, 0.03);
-    bassPeak.gain.setTargetAtTime(effBass * 0.65, now, 0.03);
+    bassPeak.gain.setTargetAtTime(effBass * 0.56, now, 0.03);
 
     const box = p.cabinBoxiness / 100;
-    doorMud.gain.setTargetAtTime(box * 5.2, now, 0.03);
-    seatScoop.gain.setTargetAtTime(-1.5 - box * 2.8, now, 0.03);
-    dashBox.gain.setTargetAtTime(box * 4.2, now, 0.03);
+    doorWarmth.gain.setTargetAtTime(box * 3.1, now, 0.03);
+    crossoverDip.gain.setTargetAtTime(-0.6 - box * 2.1, now, 0.03);
+    dashRes.gain.setTargetAtTime(box * 2.2, now, 0.03);
 
     const drive = p.speakerDrive / 100;
     if (Math.abs(drive - lastDrive) > 0.005) {
@@ -485,13 +521,13 @@ function createCarEngine(ctx, sourceNode, initialParams) {
       rattleShaper.curve = makeRattleCurve(drive);
       lastDrive = drive;
     }
-    rattleGain.gain.setTargetAtTime(drive * drive * 0.14, now, 0.03);
-    speakerLPF.frequency.setTargetAtTime(Math.max(3600, p.speakerCutoff + seat.hfTrim), now, 0.03);
+    rattleGain.gain.setTargetAtTime(drive * drive * 0.065, now, 0.03);
+    speakerLPF.frequency.setTargetAtTime(Math.max(4200, p.speakerCutoff + seat.hfTrim), now, 0.03);
 
     delayL.delayTime.setTargetAtTime(seat.leftDelayMs / 1000, now, 0.03);
     delayR.delayTime.setTargetAtTime(seat.rightDelayMs / 1000, now, 0.03);
-    const cross = (p.cabinBleed / 100) * 0.42;
-    const direct = 1 - cross * 0.52;
+    const cross = (p.cabinBleed / 100) * 0.28;
+    const direct = 1 - cross * 0.45;
     gLL.gain.setTargetAtTime(direct * seat.leftGain, now, 0.03);
     gRR.gain.setTargetAtTime(direct * seat.rightGain, now, 0.03);
     gLR.gain.setTargetAtTime(cross * seat.leftGain, now, 0.03);
@@ -502,9 +538,11 @@ function createCarEngine(ctx, sourceNode, initialParams) {
       lastSize = p.cabinSize;
       lastSeat = p.seatPosition;
     }
-    irDirect.gain.setTargetAtTime(0.84 - (p.cabinSize / 100) * 0.16, now, 0.03);
-    irSend.gain.setTargetAtTime(0.24 + (p.cabinSize / 100) * 0.34, now, 0.03);
-    irReturn.gain.setTargetAtTime(0.88, now, 0.03);
+    const sizeNorm = p.cabinSize / 100;
+    irTone.frequency.setTargetAtTime(4200 + sizeNorm * 2800, now, 0.03);
+    irDirect.gain.setTargetAtTime(0.88 - sizeNorm * 0.14, now, 0.03);
+    irSend.gain.setTargetAtTime(0.32 + sizeNorm * 0.34, now, 0.03);
+    irReturn.gain.setTargetAtTime(0.85, now, 0.03);
 
     micHPF.frequency.setTargetAtTime(mic.highpassFreq, now, 0.03);
     micBox.frequency.setTargetAtTime(mic.boxFreq, now, 0.03);
@@ -514,7 +552,7 @@ function createCarEngine(ctx, sourceNode, initialParams) {
     micPresence.Q.setTargetAtTime(mic.presenceQ, now, 0.03);
     micLPF.frequency.setTargetAtTime(mic.lowpassFreq, now, 0.03);
 
-    const width = Math.max(0.08, Math.min(1, mic.stereoWidth * (1 - (p.cabinBleed / 100) * 0.45)));
+    const width = Math.max(0.18, Math.min(1, mic.stereoWidth * (1 - (p.cabinBleed / 100) * 0.32)));
     const keep = 0.5 * (1 + width);
     const blend = 0.5 * (1 - width);
     msLL.gain.setTargetAtTime(keep, now, 0.03);
@@ -523,15 +561,15 @@ function createCarEngine(ctx, sourceNode, initialParams) {
     msRR.gain.setTargetAtTime(keep, now, 0.03);
 
     const comp = p.micCompression / 100;
-    micComp.threshold.setTargetAtTime(-4 - comp * 24, now, 0.03);
-    micComp.ratio.setTargetAtTime(1.4 + comp * 9.5, now, 0.03);
-    micComp.attack.setTargetAtTime(0.008 + (1 - comp) * 0.025, now, 0.03);
-    micComp.release.setTargetAtTime(0.11 + comp * 0.24, now, 0.03);
-    micMakeup.gain.setTargetAtTime(1.0 + comp * 0.72, now, 0.03);
+    micComp.threshold.setTargetAtTime(-8 - comp * 18, now, 0.03);
+    micComp.ratio.setTargetAtTime(1.25 + comp * 5.2, now, 0.03);
+    micComp.attack.setTargetAtTime(0.014 + (1 - comp) * 0.025, now, 0.03);
+    micComp.release.setTargetAtTime(0.14 + comp * 0.22, now, 0.03);
+    micMakeup.gain.setTargetAtTime(1.42 + comp * 0.38, now, 0.03);
 
     const wet = p.mix / 100;
     dryGain.gain.setTargetAtTime(Math.cos(wet * Math.PI * 0.5), now, 0.025);
-    wetGain.gain.setTargetAtTime(Math.sin(wet * Math.PI * 0.5), now, 0.025);
+    wetGain.gain.setTargetAtTime(wet === 0 ? 0 : Math.sin(wet * Math.PI * 0.5), now, 0.025);
     master.gain.setTargetAtTime(p.outputGain, now, 0.03);
 
     if (p.ambienceType === 'none' || p.ambienceLevel <= 0) {
@@ -556,8 +594,7 @@ function createCarEngine(ctx, sourceNode, initialParams) {
           ambType = p.ambienceType;
         }
       }
-      const target = (p.ambienceLevel / 100) * (p.ambienceType === 'rain' ? 0.34 : 0.28);
-      ambienceGain.gain.setTargetAtTime(target, now, 0.12);
+      ambienceGain.gain.setTargetAtTime(ambienceGainFor(p.ambienceType, p.ambienceLevel), now, 0.14);
     }
   }
 

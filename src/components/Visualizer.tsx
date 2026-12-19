@@ -30,8 +30,8 @@ export function Visualizer({ engine, isPlaying, bypassed, params }: VisualizerPr
       { label: '12 kHz', pos: 0.93 },
     ];
 
-    const dryData = new Uint8Array(128);
-    const wetData = new Uint8Array(128);
+    const dryData = new Uint8Array(256);
+    const wetData = new Uint8Array(256);
 
     const drawFrame = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -89,16 +89,15 @@ export function Visualizer({ engine, isPlaying, bypassed, params }: VisualizerPr
           dSum += dryData[i] * dryData[i];
           wSum += wetData[i] * wetData[i];
         }
-        dryRms = Math.min(1, Math.sqrt(dSum / dryData.length) / 170);
-        wetRms = Math.min(1, Math.sqrt(wSum / wetData.length) / 170);
+        dryRms = Math.min(1, Math.sqrt(dSum / dryData.length) / 165);
+        wetRms = Math.min(1, Math.sqrt(wSum / wetData.length) / 165);
 
         const drawSpectrum = (bins: Uint8Array, color: string, fill: string | null) => {
-          const count = 64;
+          const count = 72;
           const pts: Array<[number, number]> = [];
           for (let i = 0; i < count; i++) {
-            // Log-like bin mapping for natural musical spacing
             const t = i / (count - 1);
-            const binIdx = Math.min(bins.length - 1, Math.floor(Math.pow(t, 1.85) * (bins.length - 2)));
+            const binIdx = Math.min(bins.length - 1, Math.floor(Math.pow(t, 1.9) * (bins.length - 2)));
             const v = bins[binIdx] / 255;
             const x = t * width;
             const y = plotH - v * (plotH - 12) - 2;
@@ -139,7 +138,7 @@ export function Visualizer({ engine, isPlaying, bypassed, params }: VisualizerPr
           drawSpectrum(wetData, '#E59A38', grad as unknown as string);
         }
       } else {
-        // Draw crisp theoretical car-cabin + mic transfer curve when idle
+        // Draw calibrated theoretical car-cabin + mic transfer curve
         const mic = MIC_PROFILES[params.micCharacter];
         const baselineY = plotH * 0.54;
         ctx.strokeStyle = 'rgba(154, 162, 172, 0.26)';
@@ -155,33 +154,32 @@ export function Visualizer({ engine, isPlaying, bypassed, params }: VisualizerPr
         const steps = 96;
         for (let i = 0; i <= steps; i++) {
           const t = i / steps;
-          const freq = 20 * Math.pow(1000, t); // 20 Hz to 20 kHz log scale
-          // Approximate dB curve matching our DSP filters
+          const freq = 20 * Math.pow(1000, t);
           let db = 0;
-          // Sub roll-off & cabin bass bump
-          if (freq < params.bassFreq * 0.65) {
-            db -= (1 - freq / (params.bassFreq * 0.65)) * 12;
+          const subCut = 29 + (1 - params.cabinSize / 100) * 18;
+          if (freq < subCut * 1.1) {
+            db -= (1 - freq / (subCut * 1.1)) * 10;
           }
+          const effBass = Math.min(10.5, params.bassBoost * 0.78);
           const bassDist = Math.log2(freq / params.bassFreq);
-          db += Math.exp(-bassDist * bassDist * 1.9) * (params.bassBoost * 0.85);
-          // Door mud + seat scoop + dash boxiness
+          db += Math.exp(-bassDist * bassDist * 1.35) * (effBass * 0.8);
           const boxNorm = params.cabinBoxiness / 100;
-          db += Math.exp(-Math.pow(Math.log2(freq / 235), 2) * 3.0) * (boxNorm * 4.5);
-          db -= Math.exp(-Math.pow(Math.log2(freq / 510), 2) * 2.5) * (1.2 + boxNorm * 2.2);
-          db += Math.exp(-Math.pow(Math.log2(freq / 1360), 2) * 2.6) * (boxNorm * 3.6);
-          // Mic HPF / Presence / LPF
+          db += Math.exp(-Math.pow(Math.log2(freq / 215), 2) * 2.2) * (boxNorm * 3.1);
+          db -= Math.exp(-Math.pow(Math.log2(freq / 460), 2) * 1.9) * (0.6 + boxNorm * 2.1);
+          db += Math.exp(-Math.pow(Math.log2(freq / 1480), 2) * 2.0) * (boxNorm * 2.2);
           if (freq < mic.highpassFreq) {
-            db -= Math.pow(Math.log2(mic.highpassFreq / freq), 1.3) * 5.2;
+            db -= Math.pow(Math.log2(mic.highpassFreq / freq), 1.2) * 4.5;
           }
-          db += Math.exp(-Math.pow(Math.log2(freq / mic.presenceFreq), 2) * 3.2) * mic.presenceGain * 0.7;
+          db += Math.exp(-Math.pow(Math.log2(freq / mic.boxFreq), 2) * 2.2) * mic.boxGain * 0.7;
+          db += Math.exp(-Math.pow(Math.log2(freq / mic.presenceFreq), 2) * 2.4) * mic.presenceGain * 0.85;
           const effCut = Math.min(params.speakerCutoff, mic.lowpassFreq);
-          if (freq > effCut * 0.78) {
-            db -= Math.pow(Math.log2(freq / (effCut * 0.78)), 1.65) * 9.5;
+          if (freq > effCut * 0.82) {
+            db -= Math.pow(Math.log2(freq / (effCut * 0.82)), 1.55) * 8.2;
           }
 
-          const clamped = Math.max(-16, Math.min(14, db));
+          const clamped = Math.max(-14, Math.min(12, db));
           const x = t * width;
-          const y = baselineY - (clamped / 16) * (plotH * 0.42);
+          const y = baselineY - (clamped / 14) * (plotH * 0.42);
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }

@@ -19,24 +19,27 @@ function buildMiniCurvePath(params: CarAudioParams): string {
     const t = i / 32;
     const freq = 20 * Math.pow(1000, t);
     let db = 0;
-    if (freq < params.bassFreq * 0.65) {
-      db -= (1 - freq / (params.bassFreq * 0.65)) * 12;
+    const subCut = 29 + (1 - params.cabinSize / 100) * 18;
+    if (freq < subCut * 1.1) {
+      db -= (1 - freq / (subCut * 1.1)) * 10;
     }
+    const effBass = Math.min(10.5, params.bassBoost * 0.78);
     const bassDist = Math.log2(freq / params.bassFreq);
-    db += Math.exp(-bassDist * bassDist * 1.9) * (params.bassBoost * 0.85);
+    db += Math.exp(-bassDist * bassDist * 1.35) * (effBass * 0.8);
     const boxNorm = params.cabinBoxiness / 100;
-    db += Math.exp(-Math.pow(Math.log2(freq / 235), 2) * 3.0) * (boxNorm * 4.5);
-    db -= Math.exp(-Math.pow(Math.log2(freq / 510), 2) * 2.5) * (1.2 + boxNorm * 2.2);
-    db += Math.exp(-Math.pow(Math.log2(freq / 1360), 2) * 2.6) * (boxNorm * 3.6);
+    db += Math.exp(-Math.pow(Math.log2(freq / 215), 2) * 2.2) * (boxNorm * 3.1);
+    db -= Math.exp(-Math.pow(Math.log2(freq / 460), 2) * 1.9) * (0.6 + boxNorm * 2.1);
+    db += Math.exp(-Math.pow(Math.log2(freq / 1480), 2) * 2.0) * (boxNorm * 2.2);
     if (freq < mic.highpassFreq) {
-      db -= Math.pow(Math.log2(mic.highpassFreq / freq), 1.3) * 5.2;
+      db -= Math.pow(Math.log2(mic.highpassFreq / freq), 1.2) * 4.5;
     }
-    db += Math.exp(-Math.pow(Math.log2(freq / mic.presenceFreq), 2) * 3.2) * mic.presenceGain * 0.7;
+    db += Math.exp(-Math.pow(Math.log2(freq / mic.boxFreq), 2) * 2.2) * mic.boxGain * 0.7;
+    db += Math.exp(-Math.pow(Math.log2(freq / mic.presenceFreq), 2) * 2.4) * mic.presenceGain * 0.85;
     const effCut = Math.min(params.speakerCutoff, mic.lowpassFreq);
-    if (freq > effCut * 0.78) {
-      db -= Math.pow(Math.log2(freq / (effCut * 0.78)), 1.65) * 9.5;
+    if (freq > effCut * 0.82) {
+      db -= Math.pow(Math.log2(freq / (effCut * 0.82)), 1.55) * 8.2;
     }
-    const y = base - (Math.max(-14, Math.min(13, db)) / 15) * 16;
+    const y = base - (Math.max(-12, Math.min(11, db)) / 13) * 15;
     const x = t * w;
     points.push(`${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`);
   }
