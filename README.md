@@ -32,17 +32,22 @@ Extract `cabinmic-chrome-extension.zip` to a **permanent folder** on your comput
 
 ## How to Use
 
-1. Open any tab playing audio (**YouTube**, **Spotify Web**, **SoundCloud**, **Bandcamp**, podcasts, etc.).
-2. Click the **CabinMic** icon in your Chrome toolbar.
-3. Click **Enable on This Tab**.
-4. Choose a **Cabin Preset**, switch your **Microphone** character, pick a **Background Vibe**, and dial in **Distant Thunder**, **Cabin Bass**, **Cabin Size**, or **Output Volume** live.
+1. Load CabinMic in Chrome — it turns **ON across all tabs automatically** and syncs across your signed-in Chrome account.
+2. Open any website playing audio or video (**YouTube**, **SoundCloud**, **Bandcamp**, **Twitch**, podcasts, etc.) — no per-tab setup needed.
+3. Click the **CabinMic** icon in your toolbar anytime to switch **Car Type**, **Microphone**, **Background Vibe**, **Distant Thunder**, **Cabin Bass**, or turn it off globally across all tabs.
+4. **Silent when paused:** Rain, wipers, waves, crickets, and thunder only play while music or video is actually playing. Whenever you pause or nothing is playing, CabinMic stays completely quiet.
 
-Your chosen preset and slider settings are saved automatically inside Chrome.
+> **Using DRM sites like Spotify Web?** Open the popup on that tab and click **Use Tab Capture on This Tab (Spotify / DRM)** as a quick fallback.
+
+Your preset and slider settings sync automatically via Chrome storage.
 
 ---
 
 ## Features
 
+- **All-Tabs Automatic Mode (v1.4.0):** Works on every open and new tab automatically once installed — no need to enable tab by tab.
+- **Chrome Account Sync:** Your ON/OFF state, Car Type, preset, and slider settings sync across your signed-in Chrome account via `chrome.storage.sync` and update all open tabs live.
+- **Signal-Gated Quiet Ambience:** Rain, thunder, wipers, waves, crickets, and road ambience smoothly fade to complete silence whenever media is paused, muted, or quiet.
 - **6 Tuned Car Types (Selectable Independently):** Pick your interior right alongside your vibe — **Full-Size SUV** (default, wide spacious glass cabin & deep smooth bass), **Luxury Sedan**, **Everyday Sedan**, **Sports Coupe**, **Bass Hatchback**, and **Classic Cruiser**.
 - **Balanced Symmetrical Stereo:** Equal left and right speaker balance and RMS-matched cabin reflections so audio never pulls to one ear.
 - **Car Cabin Acoustics Engine (Web Audio API):**
@@ -67,9 +72,8 @@ Your chosen preset and slider settings are saved automatically inside Chrome.
 
 ## Troubleshooting
 
-- **Nothing happens on a page:** Chrome blocks tab audio capture on internal pages such as `chrome://settings`, `chrome://extensions`, and the Chrome Web Store. Switch to a regular website tab.
-- **Audio pauses when enabling:** Click inside the YouTube or Spotify tab once to resume playback.
-- **Switching tabs:** CabinMic processes one tab at a time. Opening a new tab and clicking **Enable on This Tab** moves the effect over automatically.
+- **DRM / encrypted sites (Spotify Web, Netflix):** Browsers block direct `<audio>`/`<video>` Web Audio access on DRM streams. CabinMic automatically skips them so playback never mutes — open the popup on that tab and click **Use Tab Capture on This Tab (Spotify / DRM)**.
+- **Nothing happens on an internal page:** Chrome blocks extensions on pages such as `chrome://settings`, `chrome://extensions`, and the Chrome Web Store. Switch to a regular website tab.
 - **Updating to a newer version:** Download the new zip, overwrite the files in your unzipped folder, then click the reload icon on CabinMic inside `chrome://extensions`.
 
 ---
@@ -78,10 +82,10 @@ Your chosen preset and slider settings are saved automatically inside Chrome.
 
 | Permission | Why it's needed |
 | --- | --- |
-| `tabCapture` | Captures audio from the active tab only after you click **Enable on This Tab**. |
-| `offscreen` | Runs the Web Audio DSP and ambience engine in Manifest V3 so audio keeps playing when the popup closes. |
-| `storage` | Saves your selected preset and slider preferences locally on your device. |
-| `activeTab` | Identifies the currently open tab when you click the extension icon. |
+| `<all_urls>` / `scripting` | Automatically attaches the balanced car audio DSP to `<audio>` and `<video>` across all open and new tabs. |
+| `storage` | Syncs your enabled state, preset, and slider settings across your Chrome account via `chrome.storage.sync`. |
+| `tabCapture` & `offscreen` | Optional fallback mode for DRM/CORS sites (like Spotify Web) when direct media-element access is blocked. |
+| `activeTab` | Identifies the current tab if you choose the optional Tab Capture fallback. |
 
 ---
 

@@ -25,8 +25,8 @@ const STEPS = [
   },
   {
     number: '04',
-    title: 'Enable on any audio tab',
-    body: 'Open YouTube, Spotify Web, SoundCloud, or a podcast tab. Click the CabinMic icon and press Enable on This Tab. Layer rain, thunder, wipers, coastal waves, or summer crickets live.',
+    title: 'Plays automatically across all tabs',
+    body: 'Once loaded, CabinMic works on every tab automatically and syncs with your Chrome account. Ambience and thunder stay silent when paused, and only play while audio is playing.',
   },
 ];
 
@@ -74,8 +74,8 @@ export function InstallGuide({ onDownloadZip, isDownloading, presetName }: Insta
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-[#0E1012]/80 via-transparent to-transparent" />
             <div className="absolute bottom-4 left-5 right-5 flex items-center justify-between text-xs text-[#D6DCE3]">
-              <span>Manifest V3 · tabCapture + Offscreen Web Audio</span>
-              <span className="font-mono tabular-nums text-[#E59A38]">v1.3.0</span>
+              <span>Manifest V3 · All-Tabs Auto + Chrome Sync</span>
+              <span className="font-mono tabular-nums text-[#E59A38]">v1.4.0</span>
             </div>
           </div>
         </div>
@@ -115,9 +115,9 @@ export function InstallGuide({ onDownloadZip, isDownloading, presetName }: Insta
             Good to know in Chrome
           </h2>
           <ul className="space-y-2 text-sm leading-relaxed text-[#9AA2AC]">
-            <li>Chrome blocks audio capture on internal pages like chrome://settings or the Chrome Web Store.</li>
-            <li>For Spotify Web or YouTube, click inside the page once if playback pauses when first capturing.</li>
-            <li>Only one tab is processed at a time. Clicking Enable on a new tab automatically moves the car effect over.</li>
+            <li>CabinMic stays enabled across all open and new tabs automatically and syncs across your signed-in Chrome account.</li>
+            <li>Background rain, wipers, and thunder automatically fade to silence whenever music or video is paused.</li>
+            <li>For DRM-protected sites (like Spotify Web), open the popup and click Use Tab Capture on This Tab.</li>
           </ul>
         </div>
       </div>

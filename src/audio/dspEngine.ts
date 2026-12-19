@@ -181,7 +181,15 @@ export class CarAudioEngine {
   private thunderSource: AudioBufferSourceNode | null = null;
   private thunderBuffer: AudioBuffer | null = null;
 
+  // Signal-gated bus: ambience & thunder stay completely silent unless audio is playing (or solo previewed)
+  private vibeGateGain: GainNode;
+  private gateTimer: number | null = null;
+  private gateScratch: Float32Array<ArrayBuffer> | null = null;
+  private gateIsOpen = false;
+  private lastSignalMs = 0;
+
   private ambienceActive = false;
+  private vibeSolo = false;
 
   // Master transparent safety limiter
   private limiter: DynamicsCompressorNode;
@@ -302,12 +310,15 @@ export class CarAudioEngine {
     this.micComp.knee.value = 16;
     this.micMakeup = ctx.createGain();
 
-    // Stage 5: Ambience + Independent Thunder (routed cleanly post-mic-comp so rain/thunder stay lush & steady!)
+    // Stage 5: Ambience + Independent Thunder (routed cleanly post-mic-comp & gated by input audio activity)
     this.ambienceGain = ctx.createGain();
     this.ambienceGain.gain.value = 0;
 
     this.thunderGain = ctx.createGain();
     this.thunderGain.gain.value = 0;
+
+    this.vibeGateGain = ctx.createGain();
+    this.vibeGateGain.gain.value = 0;
 
     this.limiter = ctx.createDynamicsCompressor();
     this.limiter.threshold.value = -1.0;
@@ -380,15 +391,75 @@ export class CarAudioEngine {
     this.micMakeup.connect(this.wetMixGain);
 
     this.wetMixGain.connect(this.masterGain);
-    // Route ambience & thunder smoothly into the master bus so music kicks never pump the rain!
-    this.ambienceGain.connect(this.masterGain);
-    this.thunderGain.connect(this.masterGain);
+    // Route ambience & thunder through the signal-gated vibe bus so paused/quiet audio is completely silent
+    this.ambienceGain.connect(this.vibeGateGain);
+    this.thunderGain.connect(this.vibeGateGain);
+    this.vibeGateGain.connect(this.masterGain);
 
     this.masterGain.connect(this.limiter);
     this.limiter.connect(this.wetAnalyser);
     this.limiter.connect(this.output);
 
+    this.startSignalMonitor();
     this.applyParams(initialParams);
+  }
+
+  private startSignalMonitor() {
+    if (typeof window === 'undefined' || this.gateTimer !== null) return;
+    this.gateScratch = new Float32Array(new ArrayBuffer(this.dryAnalyser.fftSize * 4));
+    const OPEN_RMS = 0.0022;
+    const CLOSE_RMS = 0.0012;
+    const HOLD_MS = 650;
+
+    this.gateTimer = window.setInterval(() => {
+      if (!this.gateScratch) return;
+      const nowMs = performance.now();
+      const ctxNow = this.ctx.currentTime;
+
+      if (this.bypassed) {
+        if (this.gateIsOpen) {
+          this.gateIsOpen = false;
+          this.vibeGateGain.gain.setTargetAtTime(0, ctxNow, 0.08);
+        }
+        return;
+      }
+
+      if (this.vibeSolo) {
+        this.lastSignalMs = nowMs;
+        if (!this.gateIsOpen) {
+          this.gateIsOpen = true;
+          this.vibeGateGain.gain.setTargetAtTime(1, ctxNow, 0.14);
+        }
+        return;
+      }
+
+      if (!this.ambienceActive) {
+        if (this.gateIsOpen) {
+          this.gateIsOpen = false;
+          this.vibeGateGain.gain.setTargetAtTime(0, ctxNow, 0.2);
+        }
+        return;
+      }
+
+      this.dryAnalyser.getFloatTimeDomainData(this.gateScratch);
+      let sum = 0;
+      for (let i = 0; i < this.gateScratch.length; i++) {
+        const s = this.gateScratch[i];
+        sum += s * s;
+      }
+      const rms = Math.sqrt(sum / this.gateScratch.length);
+
+      if (rms >= OPEN_RMS || (this.gateIsOpen && rms >= CLOSE_RMS)) {
+        this.lastSignalMs = nowMs;
+        if (!this.gateIsOpen) {
+          this.gateIsOpen = true;
+          this.vibeGateGain.gain.setTargetAtTime(1, ctxNow, 0.14);
+        }
+      } else if (this.gateIsOpen && nowMs - this.lastSignalMs > HOLD_MS) {
+        this.gateIsOpen = false;
+        this.vibeGateGain.gain.setTargetAtTime(0, ctxNow, 0.3);
+      }
+    }, 65);
   }
 
   public setBypassed(bypass: boolean) {
@@ -399,6 +470,23 @@ export class CarAudioEngine {
 
   public setAmbienceActive(active: boolean) {
     this.ambienceActive = active;
+    if (!active && !this.vibeSolo) {
+      this.gateIsOpen = false;
+      this.vibeGateGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.2);
+    }
+    this.syncAmbience();
+  }
+
+  public setVibeSolo(solo: boolean) {
+    this.vibeSolo = solo;
+    if (solo && !this.bypassed) {
+      this.gateIsOpen = true;
+      this.lastSignalMs = performance.now();
+      this.vibeGateGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.14);
+    } else if (!solo && !this.ambienceActive) {
+      this.gateIsOpen = false;
+      this.vibeGateGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.2);
+    }
     this.syncAmbience();
   }
 
@@ -489,8 +577,9 @@ export class CarAudioEngine {
     const now = this.ctx.currentTime;
 
     // Main ambience scene
+    const shouldRun = this.ambienceActive || this.vibeSolo;
     const playScene =
-      this.ambienceActive &&
+      shouldRun &&
       !this.bypassed &&
       this.params.ambienceType !== 'none' &&
       this.params.ambienceLevel > 0;
@@ -523,7 +612,7 @@ export class CarAudioEngine {
     }
 
     // Independent distant thunder layer
-    const playThunder = this.ambienceActive && !this.bypassed && this.params.thunderLevel > 0;
+    const playThunder = shouldRun && !this.bypassed && this.params.thunderLevel > 0;
     if (!playThunder) {
       this.thunderGain.gain.setTargetAtTime(0, now, 0.14);
     } else {
@@ -567,6 +656,10 @@ export class CarAudioEngine {
   }
 
   public dispose() {
+    if (this.gateTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.gateTimer);
+      this.gateTimer = null;
+    }
     this.stopAmbienceSource();
     this.stopThunderSource();
     this.input.disconnect();
@@ -724,30 +817,74 @@ export async function renderCarWav(sourceBuffer: AudioBuffer, params: CarAudioPa
   limiter.knee.value = 6;
   limiter.ratio.value = 10;
 
-  if (params.ambienceType !== 'none' && params.ambienceLevel > 0) {
-    const ambBuf = createAmbienceBuffer(offline, params.ambienceType);
-    if (ambBuf) {
-      const ambSrc = offline.createBufferSource();
-      ambSrc.buffer = ambBuf;
-      ambSrc.loop = true;
-      const ambGain = offline.createGain();
-      ambGain.gain.value = ambienceGainFor(params.ambienceType, params.ambienceLevel);
-      ambSrc.connect(ambGain);
-      ambGain.connect(master);
-      ambSrc.start(0);
-    }
-  }
+  // Gate ambience & thunder against actual input audio energy so silent sections stay quiet
+  const hasVibe = (params.ambienceType !== 'none' && params.ambienceLevel > 0) || params.thunderLevel > 0;
+  if (hasVibe) {
+    const vibeGate = offline.createGain();
+    vibeGate.gain.setValueAtTime(0, 0);
 
-  if (params.thunderLevel > 0) {
-    const thunderBuf = createThunderBuffer(offline);
-    const tSrc = offline.createBufferSource();
-    tSrc.buffer = thunderBuf;
-    tSrc.loop = true;
-    const tGain = offline.createGain();
-    tGain.gain.value = thunderGainFor(params.thunderLevel);
-    tSrc.connect(tGain);
-    tGain.connect(master);
-    tSrc.start(0);
+    const blockSec = 0.05;
+    const blockSize = Math.max(1, Math.floor(sampleRate * blockSec));
+    const numBlocks = Math.ceil(totalFrames / blockSize);
+    const ch0 = sourceBuffer.getChannelData(0);
+    const ch1 = sourceBuffer.numberOfChannels > 1 ? sourceBuffer.getChannelData(1) : ch0;
+
+    let env = 0;
+    let holdRemaining = 0;
+    const attackStep = blockSec / 0.18;
+    const releaseStep = blockSec / 0.55;
+
+    for (let b = 0; b < numBlocks; b++) {
+      const start = b * blockSize;
+      const end = Math.min(sourceBuffer.length, start + blockSize);
+      let rms = 0;
+      if (end > start) {
+        let sum = 0;
+        for (let i = start; i < end; i++) {
+          const m = 0.5 * (ch0[i] + ch1[i]);
+          sum += m * m;
+        }
+        rms = Math.sqrt(sum / (end - start));
+      }
+      if (rms >= 0.0022) {
+        holdRemaining = 0.65;
+        env = Math.min(1, env + attackStep);
+      } else if (holdRemaining > 0) {
+        holdRemaining = Math.max(0, holdRemaining - blockSec);
+      } else {
+        env = Math.max(0, env - releaseStep);
+      }
+      const t = Math.min(totalFrames / sampleRate, (b + 1) * blockSec);
+      vibeGate.gain.linearRampToValueAtTime(env, t);
+    }
+
+    vibeGate.connect(master);
+
+    if (params.ambienceType !== 'none' && params.ambienceLevel > 0) {
+      const ambBuf = createAmbienceBuffer(offline, params.ambienceType);
+      if (ambBuf) {
+        const ambSrc = offline.createBufferSource();
+        ambSrc.buffer = ambBuf;
+        ambSrc.loop = true;
+        const ambGain = offline.createGain();
+        ambGain.gain.value = ambienceGainFor(params.ambienceType, params.ambienceLevel);
+        ambSrc.connect(ambGain);
+        ambGain.connect(vibeGate);
+        ambSrc.start(0);
+      }
+    }
+
+    if (params.thunderLevel > 0) {
+      const thunderBuf = createThunderBuffer(offline);
+      const tSrc = offline.createBufferSource();
+      tSrc.buffer = thunderBuf;
+      tSrc.loop = true;
+      const tGain = offline.createGain();
+      tGain.gain.value = thunderGainFor(params.thunderLevel);
+      tSrc.connect(tGain);
+      tGain.connect(vibeGate);
+      tSrc.start(0);
+    }
   }
 
   src.connect(dryGain); dryGain.connect(master);

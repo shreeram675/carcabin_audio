@@ -141,7 +141,8 @@ export default function App() {
 
   useEffect(() => {
     if (engineRef.current) {
-      engineRef.current.setAmbienceActive(isPlaying || isVibeSolo);
+      engineRef.current.setAmbienceActive(isPlaying);
+      engineRef.current.setVibeSolo(isVibeSolo);
     }
   }, [isPlaying, isVibeSolo]);
 
@@ -171,6 +172,7 @@ export default function App() {
     setIsVibeSolo(false);
     if (engineRef.current) {
       engineRef.current.setAmbienceActive(false);
+      engineRef.current.setVibeSolo(false);
     }
   }, []);
 
@@ -192,7 +194,7 @@ export default function App() {
     setAudioError(null);
     if (isVibeSolo && !isPlaying) {
       setIsVibeSolo(false);
-      if (engineRef.current) engineRef.current.setAmbienceActive(false);
+      if (engineRef.current) engineRef.current.setVibeSolo(false);
       return;
     }
     if (params.ambienceType === 'none' && params.thunderLevel === 0) {
@@ -207,7 +209,7 @@ export default function App() {
     const { engine } = ensureEngine();
     setBypassed(false);
     setIsVibeSolo(true);
-    engine.setAmbienceActive(true);
+    engine.setVibeSolo(true);
   }, [ensureEngine, isVibeSolo, isPlaying, params.ambienceType, params.thunderLevel]);
 
   const startDemoTrack = useCallback(
@@ -460,7 +462,7 @@ export default function App() {
     setIsDownloadingExt(true);
     try {
       await downloadExtensionZip(params, activePresetId, activePresetName);
-      showNotice(`Downloaded cabinmic-chrome-extension.zip v1.3.0 (${activePresetName})`);
+      showNotice(`Downloaded cabinmic-chrome-extension.zip v1.4.0 (${activePresetName})`);
     } catch (err) {
       setAudioError(err instanceof Error ? err.message : 'Failed to build extension zip.');
     } finally {
@@ -841,7 +843,7 @@ export default function App() {
                         Background Vibe &amp; Ambience
                       </h2>
                       <p className="text-xs text-[#8C95A0]">
-                        Layer atmospheric soundscapes around your balanced stereo music — or preview them solo.
+                        Auto-quiets whenever music pauses or goes silent — or preview solo anytime.
                       </p>
                     </div>
                     <button
@@ -1244,7 +1246,7 @@ export default function App() {
 
       <footer className="border-t border-[#1E2228] py-6">
         <div className="mx-auto flex max-w-[1320px] flex-col items-start justify-between gap-3 px-5 text-xs text-[#68717C] sm:flex-row sm:items-center sm:px-8">
-          <span>CabinMic · Balanced stereo car audio &amp; ambience extension for Chrome (v1.3.0)</span>
+          <span>CabinMic · All-tabs balanced stereo car audio &amp; auto-quiet ambience for Chrome (v1.4.0)</span>
           <div className="flex items-center gap-5">
             <button type="button" onClick={() => setActiveView('studio')} className="hover:text-[#ECEEF0]">
               Studio
