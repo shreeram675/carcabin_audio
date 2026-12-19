@@ -1,0 +1,6 @@
+{
+  "name": "CabinMic",
+  "description": "Real-time car speaker and cabin microphone audio simulator and Chrome extension generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
